@@ -1,0 +1,734 @@
+openapi: 3.1.0
+info:
+  title: DECYNERA AI API
+  version: 0.1.0-draft
+  summary: Decision Intelligence as a Service
+  description: |
+    Shared API contract for the DECYNERA AI MVP (Week 1 draft for team review).
+
+    Conventions
+    - All paths are under `/api`. JSON uses snake_case.
+    - Two ways to authenticate:
+      - `bearerAuth`: JWT from `POST /api/auth/login`, used by the web app.
+      - `apiKeyAuth`: `X-API-Key` header, used by external business apps (workflow step 4).
+    - The tenant is always taken from the credentials, never from the request body or query.
+      Every query is filtered by that tenant_id. A resource from another tenant returns 404.
+    - Every analytics response carries `is_simulated`. It is true when MOCK_MODE produced the
+      data, and the UI must show a "simulated" badge (spec section 16).
+    - Errors share one envelope (`Error`). Lists are paginated with `page` and `page_size`.
+    - Status: endpoints marked `x-status: proposed-addition` are not in the original endpoint
+      plan; the team should accept or drop them.
+servers:
+  - url: http://localhost:8000
+    description: Local development
+security:
+  - bearerAuth: []
+  - apiKeyAuth: []
+tags:
+  - name: system
+  - name: auth
+  - name: data
+  - name: dashboard
+    description: Module 1, Business Intelligence
+  - name: customers
+    description: Module 2, Customer Intelligence
+  - name: recommendations
+    description: Module 3, Next Best Action, plus human-in-the-loop approval
+  - name: decisions
+  - name: feedback
+  - name: intelligence
+
+paths:
+  /api/health:
+    get:
+      tags: [system]
+      summary: Liveness and database check
+      security: []
+      responses:
+        "200":
+          description: Service is running. `status` is degraded when the database is down.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Health" }
+
+  /api/auth/login:
+    post:
+      tags: [auth]
+      summary: Log in a web user
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/LoginRequest" }
+      responses:
+        "200":
+          description: Logged in
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/LoginResponse" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+
+  /api/auth/me:
+    get:
+      tags: [auth]
+      summary: Current user and tenant
+      x-status: proposed-addition
+      responses:
+        "200":
+          description: The authenticated user
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/User" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /api/data/upload:
+    post:
+      tags: [data]
+      summary: Upload business data (CSV, Excel or JSON)
+      description: |
+        Runs ingestion, extraction, validation and standardization (Layer 2), then stores
+        rows in business_records for the caller's tenant. Large files are processed by a
+        Celery job; poll `GET /api/data/uploads/{upload_id}`.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file:
+                  type: string
+                  format: binary
+                source_type:
+                  type: string
+                  enum: [orders]
+                  default: orders
+      responses:
+        "202":
+          description: Upload accepted
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/UploadResult" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "413":
+          description: File too large
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /api/data/uploads/{upload_id}:
+    get:
+      tags: [data]
+      summary: Upload status and validation report
+      x-status: proposed-addition
+      parameters:
+        - name: upload_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Upload status
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/UploadResult" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/dashboard/kpis:
+    get:
+      tags: [dashboard]
+      summary: Headline business KPIs
+      parameters:
+        - $ref: "#/components/parameters/DateFrom"
+        - $ref: "#/components/parameters/DateTo"
+      responses:
+        "200":
+          description: KPI values for the period
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/KpiResponse" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /api/dashboard/sales:
+    get:
+      tags: [dashboard]
+      summary: Sales analysis over time and by category
+      parameters:
+        - $ref: "#/components/parameters/DateFrom"
+        - $ref: "#/components/parameters/DateTo"
+        - name: granularity
+          in: query
+          schema: { type: string, enum: [day, week, month], default: month }
+      responses:
+        "200":
+          description: Sales series and breakdowns
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SalesResponse" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /api/customers:
+    get:
+      tags: [customers]
+      summary: List customers with RFM values, segment and churn score
+      parameters:
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+        - name: segment
+          in: query
+          schema: { type: string }
+        - name: min_churn_score
+          in: query
+          schema: { type: number, minimum: 0, maximum: 1 }
+        - name: sort
+          in: query
+          schema:
+            type: string
+            enum: [churn_score, -churn_score, monetary, -monetary, recency, -recency]
+            default: -churn_score
+      responses:
+        "200":
+          description: A page of customers
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CustomerPage" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /api/customers/rfm:
+    get:
+      tags: [customers]
+      summary: RFM summary and segment distribution
+      responses:
+        "200":
+          description: RFM analysis for the tenant
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RfmSummary" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /api/recommendations:
+    get:
+      tags: [recommendations]
+      summary: List recommendations
+      parameters:
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+        - name: status
+          in: query
+          schema: { $ref: "#/components/schemas/RecommendationStatus" }
+        - name: priority
+          in: query
+          schema: { $ref: "#/components/schemas/Priority" }
+        - name: module
+          in: query
+          schema: { $ref: "#/components/schemas/IntelligenceModule" }
+      responses:
+        "200":
+          description: A page of recommendations, highest priority first
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RecommendationPage" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /api/recommendations/{id}:
+    get:
+      tags: [recommendations]
+      summary: One recommendation with its evidence
+      x-status: proposed-addition
+      parameters:
+        - $ref: "#/components/parameters/RecommendationId"
+      responses:
+        "200":
+          description: The recommendation
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Recommendation" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/recommendations/{id}/approve:
+    post:
+      tags: [recommendations]
+      summary: Approve a recommendation (manager or owner)
+      parameters:
+        - $ref: "#/components/parameters/RecommendationId"
+      requestBody:
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/DecisionRequest" }
+      responses:
+        "200":
+          description: Decision recorded; recommendation status becomes approved
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Decision" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /api/recommendations/{id}/reject:
+    post:
+      tags: [recommendations]
+      summary: Reject a recommendation (manager or owner)
+      parameters:
+        - $ref: "#/components/parameters/RecommendationId"
+      requestBody:
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/DecisionRequest" }
+      responses:
+        "200":
+          description: Decision recorded; recommendation status becomes rejected
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Decision" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /api/decisions:
+    get:
+      tags: [decisions]
+      summary: Decision history
+      parameters:
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+        - $ref: "#/components/parameters/DateFrom"
+        - $ref: "#/components/parameters/DateTo"
+        - name: decision_status
+          in: query
+          schema: { $ref: "#/components/schemas/DecisionStatus" }
+      responses:
+        "200":
+          description: A page of decisions, newest first
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DecisionPage" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /api/feedback:
+    post:
+      tags: [feedback]
+      summary: Record the actual outcome of a recommendation
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/FeedbackCreate" }
+      responses:
+        "201":
+          description: Feedback stored
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Feedback" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+
+  /api/intelligence/requests:
+    post:
+      tags: [intelligence]
+      summary: Run an intelligence module (the API request workflow, steps 2 to 15)
+      x-status: proposed-addition
+      description: |
+        Single entry point for external business apps. Authenticates the key and tenant,
+        validates data, extracts features, runs the selected module, applies Rule-Based
+        Evidence and the Decision Engine, stores the result and returns it.
+        Returns 422 with `missing_fields` when there is not enough data (workflow step 7).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/IntelligenceRequest" }
+      responses:
+        "200":
+          description: Insight or recommendation
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/IntelligenceResult" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "422":
+          description: Not enough data to run the analysis
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+    apiKeyAuth:
+      type: apiKey
+      in: header
+      name: X-API-Key
+
+  parameters:
+    Page:
+      name: page
+      in: query
+      schema: { type: integer, minimum: 1, default: 1 }
+    PageSize:
+      name: page_size
+      in: query
+      schema: { type: integer, minimum: 1, maximum: 200, default: 25 }
+    DateFrom:
+      name: date_from
+      in: query
+      schema: { type: string, format: date }
+    DateTo:
+      name: date_to
+      in: query
+      schema: { type: string, format: date }
+    RecommendationId:
+      name: id
+      in: path
+      required: true
+      schema: { type: integer }
+
+  responses:
+    BadRequest:
+      description: Malformed request or unsupported file
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Unauthorized:
+      description: Missing or invalid credentials
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Forbidden:
+      description: Authenticated, but the role is not allowed to do this
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    NotFound:
+      description: Not found in this tenant
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Conflict:
+      description: The recommendation was already decided
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    ValidationError:
+      description: Request body failed validation
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              examples: [unauthorized, not_found, validation_error, insufficient_data, already_decided]
+            message: { type: string }
+            details:
+              description: Field errors, or `missing_fields` for insufficient_data
+              type: object
+              additionalProperties: true
+            request_id: { type: string }
+
+    PageMeta:
+      type: object
+      required: [page, page_size, total]
+      properties:
+        page: { type: integer }
+        page_size: { type: integer }
+        total: { type: integer }
+
+    Health:
+      type: object
+      required: [status, app, version, environment, mock_mode, database]
+      properties:
+        status: { type: string, enum: [ok, degraded] }
+        app: { type: string }
+        version: { type: string }
+        environment: { type: string }
+        mock_mode: { type: boolean }
+        database: { type: string, enum: [up, down] }
+
+    UserRole:
+      type: string
+      enum: [owner, manager, member]
+    Priority:
+      type: string
+      enum: [low, medium, high, critical]
+    RecommendationStatus:
+      type: string
+      enum: [pending, approved, rejected, executed]
+    DecisionStatus:
+      type: string
+      enum: [approved, rejected]
+    IntelligenceModule:
+      type: string
+      enum:
+        - business_intelligence
+        - customer_intelligence
+        - next_best_action
+        - campaign_optimization
+        - content_strategy
+        - business_planning
+
+    LoginRequest:
+      type: object
+      required: [email, password]
+      properties:
+        email: { type: string, format: email }
+        password: { type: string, format: password }
+    LoginResponse:
+      type: object
+      required: [access_token, token_type, expires_in, user]
+      properties:
+        access_token: { type: string }
+        token_type: { type: string, const: bearer }
+        expires_in: { type: integer, description: Seconds }
+        user: { $ref: "#/components/schemas/User" }
+    User:
+      type: object
+      required: [user_id, tenant_id, name, email, role]
+      properties:
+        user_id: { type: integer }
+        tenant_id: { type: integer }
+        organization_name: { type: string }
+        name: { type: string }
+        email: { type: string, format: email }
+        role: { $ref: "#/components/schemas/UserRole" }
+
+    UploadResult:
+      type: object
+      required: [upload_id, status]
+      properties:
+        upload_id: { type: string, format: uuid }
+        filename: { type: string }
+        status: { type: string, enum: [queued, processing, completed, failed] }
+        rows_received: { type: integer }
+        rows_loaded: { type: integer }
+        rows_rejected: { type: integer }
+        validation:
+          type: object
+          properties:
+            missing_values: { type: object, additionalProperties: { type: integer } }
+            duplicate_rows: { type: integer }
+            invalid_values: { type: object, additionalProperties: { type: integer } }
+            column_mapping:
+              description: Source column to standard column, e.g. "Grand Total" to grand_total
+              type: object
+              additionalProperties: { type: string }
+
+    KpiResponse:
+      type: object
+      required: [is_simulated, period, kpis]
+      properties:
+        is_simulated: { type: boolean }
+        period:
+          type: object
+          properties:
+            date_from: { type: string, format: date }
+            date_to: { type: string, format: date }
+        kpis:
+          type: object
+          properties:
+            total_revenue: { type: number }
+            total_orders: { type: integer }
+            active_customers: { type: integer }
+            avg_order_value: { type: number }
+            cancellation_rate: { type: number, description: 0 to 1 }
+            revenue_change_pct: { type: number, description: Versus the previous period of equal length }
+        currency: { type: string, default: PKR }
+
+    SalesResponse:
+      type: object
+      required: [is_simulated, series]
+      properties:
+        is_simulated: { type: boolean }
+        granularity: { type: string, enum: [day, week, month] }
+        series:
+          type: array
+          items:
+            type: object
+            properties:
+              period: { type: string, examples: ["2017-03"] }
+              revenue: { type: number }
+              orders: { type: integer }
+        by_category:
+          type: array
+          items:
+            type: object
+            properties:
+              category: { type: string }
+              revenue: { type: number }
+              orders: { type: integer }
+        by_payment_method:
+          type: array
+          items:
+            type: object
+            properties:
+              payment_method: { type: string }
+              orders: { type: integer }
+        by_order_status:
+          type: array
+          items:
+            type: object
+            properties:
+              order_status: { type: string }
+              orders: { type: integer }
+
+    Customer:
+      type: object
+      required: [customer_id]
+      properties:
+        customer_id: { type: string, description: Customer ID from the source data }
+        customer_since: { type: [string, "null"], format: date }
+        recency: { type: [integer, "null"], description: Days since last purchase }
+        frequency: { type: [integer, "null"] }
+        monetary: { type: [number, "null"] }
+        churn_score: { type: [number, "null"], minimum: 0, maximum: 1 }
+        customer_segment: { type: [string, "null"] }
+    CustomerPage:
+      type: object
+      required: [is_simulated, items, meta]
+      properties:
+        is_simulated: { type: boolean }
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/Customer" }
+        meta: { $ref: "#/components/schemas/PageMeta" }
+
+    RfmSummary:
+      type: object
+      required: [is_simulated, segments]
+      properties:
+        is_simulated: { type: boolean }
+        snapshot_date: { type: string, format: date }
+        averages:
+          type: object
+          properties:
+            recency: { type: number }
+            frequency: { type: number }
+            monetary: { type: number }
+        segments:
+          type: array
+          items:
+            type: object
+            properties:
+              segment: { type: string, examples: [Champions, Loyal, At Risk, Lost] }
+              customers: { type: integer }
+              revenue_share: { type: number }
+
+    Evidence:
+      type: object
+      description: Output of the Rule-Based Evidence layer
+      properties:
+        sufficient: { type: boolean }
+        rules_checked:
+          type: array
+          items:
+            type: object
+            properties:
+              rule: { type: string, examples: [recency_over_90_days] }
+              passed: { type: boolean }
+              detail: { type: string }
+        data_points:
+          type: object
+          additionalProperties: true
+
+    Recommendation:
+      type: object
+      required: [recommendation_id, module, recommendation_text, priority, status, created_at, is_simulated]
+      properties:
+        recommendation_id: { type: integer }
+        module: { $ref: "#/components/schemas/IntelligenceModule" }
+        recommendation_text: { type: string }
+        reason: { type: [string, "null"] }
+        evidence: { $ref: "#/components/schemas/Evidence" }
+        target_customer_id: { type: [string, "null"] }
+        priority: { $ref: "#/components/schemas/Priority" }
+        status: { $ref: "#/components/schemas/RecommendationStatus" }
+        created_at: { type: string, format: date-time }
+        is_simulated: { type: boolean }
+    RecommendationPage:
+      type: object
+      required: [items, meta]
+      properties:
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/Recommendation" }
+        meta: { $ref: "#/components/schemas/PageMeta" }
+
+    DecisionRequest:
+      type: object
+      properties:
+        comment: { type: string, maxLength: 1000 }
+    Decision:
+      type: object
+      required: [decision_id, recommendation_id, decision_status, decision_date]
+      properties:
+        decision_id: { type: integer }
+        recommendation_id: { type: integer }
+        recommendation_text: { type: string }
+        approved_by: { type: [integer, "null"] }
+        approved_by_name: { type: [string, "null"] }
+        decision_status: { $ref: "#/components/schemas/DecisionStatus" }
+        comment: { type: [string, "null"] }
+        decision_date: { type: string, format: date-time }
+    DecisionPage:
+      type: object
+      required: [items, meta]
+      properties:
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/Decision" }
+        meta: { $ref: "#/components/schemas/PageMeta" }
+
+    FeedbackCreate:
+      type: object
+      required: [recommendation_id, actual_outcome]
+      properties:
+        recommendation_id: { type: integer }
+        actual_outcome: { type: string, examples: ["Customer placed a new order within 14 days"] }
+        outcome_date: { type: string, format: date }
+    Feedback:
+      allOf:
+        - $ref: "#/components/schemas/FeedbackCreate"
+        - type: object
+          required: [feedback_id, created_at]
+          properties:
+            feedback_id: { type: integer }
+            created_at: { type: string, format: date-time }
+
+    IntelligenceRequest:
+      type: object
+      required: [module]
+      properties:
+        module: { $ref: "#/components/schemas/IntelligenceModule" }
+        parameters:
+          type: object
+          additionalProperties: true
+          examples: [{ customer_id: "C-1042" }]
+        data:
+          description: Optional inline records; otherwise stored tenant data is used
+          type: array
+          items: { type: object, additionalProperties: true }
+    IntelligenceResult:
+      type: object
+      required: [request_id, module, is_simulated]
+      properties:
+        request_id: { type: string, format: uuid }
+        module: { $ref: "#/components/schemas/IntelligenceModule" }
+        problem: { type: string }
+        insight: { type: string }
+        recommendation: { $ref: "#/components/schemas/Recommendation" }
+        explanation: { type: string }
+        is_simulated: { type: boolean }
