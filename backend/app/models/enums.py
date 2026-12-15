@@ -33,3 +33,9 @@ class IntelligenceModule(str, enum.Enum):
     campaign_optimization = "campaign_optimization"
     content_strategy = "content_strategy"
     business_planning = "business_planning"
+
+
+class UploadStatus(str, enum.Enum):
+    processing = "processing"
+    completed = "completed"
+    failed = "failed"

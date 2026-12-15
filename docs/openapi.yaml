@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: DECYNERA AI API
-  version: 0.1.0-draft
+  version: 0.2.0-draft
   summary: Decision Intelligence as a Service
   description: |
     Shared API contract for the DECYNERA AI MVP (Week 1 draft for team review).
@@ -16,8 +16,11 @@ info:
     - Every analytics response carries `is_simulated`. It is true when MOCK_MODE produced the
       data, and the UI must show a "simulated" badge (spec section 16).
     - Errors share one envelope (`Error`). Lists are paginated with `page` and `page_size`.
-    - Status: endpoints marked `x-status: proposed-addition` are not in the original endpoint
-      plan; the team should accept or drop them.
+    - Status: `x-status: implemented` marks endpoints that exist in the backend now (v0.2.0).
+      `x-status: proposed-addition` marks endpoints that are not in the original endpoint plan;
+      the team should accept or drop them.
+    - Roles: owner > manager > member. API keys act with role `api` (upload and intelligence
+      requests, no user management).
 servers:
   - url: http://localhost:8000
     description: Local development
@@ -43,6 +46,7 @@ paths:
     get:
       tags: [system]
       summary: Liveness and database check
+      x-status: implemented
       security: []
       responses:
         "200":
@@ -55,6 +59,7 @@ paths:
     post:
       tags: [auth]
       summary: Log in a web user
+      x-status: implemented
       security: []
       requestBody:
         required: true
@@ -73,8 +78,8 @@ paths:
   /api/auth/me:
     get:
       tags: [auth]
-      summary: Current user and tenant
-      x-status: proposed-addition
+      summary: Current user and tenant (signed-in users only, not API keys)
+      x-status: implemented
       responses:
         "200":
           description: The authenticated user
@@ -82,15 +87,72 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/User" }
         "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/auth/api-keys:
+    get:
+      tags: [auth]
+      summary: List the tenant's API keys (owner only)
+      x-status: implemented
+      responses:
+        "200":
+          description: API keys, without secrets
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/ApiKey" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    post:
+      tags: [auth]
+      summary: Create an API key for an external app (owner only)
+      x-status: implemented
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string, maxLength: 100 }
+      responses:
+        "201":
+          description: Created. `api_key` is shown only in this response.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApiKeyCreated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/auth/api-keys/{api_key_id}:
+    delete:
+      tags: [auth]
+      summary: Revoke an API key (owner only)
+      x-status: implemented
+      parameters:
+        - name: api_key_id
+          in: path
+          required: true
+          schema: { type: integer }
+      responses:
+        "204": { description: Revoked }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
 
   /api/data/upload:
     post:
       tags: [data]
-      summary: Upload business data (CSV, Excel or JSON)
+      summary: Upload business data (CSV, XLSX or JSON). Roles owner, manager, api.
+      x-status: implemented
       description: |
-        Runs ingestion, extraction, validation and standardization (Layer 2), then stores
-        rows in business_records for the caller's tenant. Large files are processed by a
-        Celery job; poll `GET /api/data/uploads/{upload_id}`.
+        Runs extraction, standardization and validation (Layer 2), stores valid rows in
+        business_records for the caller's tenant, and recomputes customer features (RFM and
+        others). Processing is synchronous for now (about 10 s per 100k rows); Week 8 moves
+        it to Celery and this endpoint will then return 202 with status `processing`.
+
+        A file that cannot be read or lacks required columns still returns 201, with
+        status `failed`, `error_message` and a report, so the UI can explain the problem.
+        Required: an order date column and grand_total (or price and quantity).
       requestBody:
         required: true
         content:
@@ -107,24 +169,46 @@ paths:
                   enum: [orders]
                   default: orders
       responses:
-        "202":
-          description: Upload accepted
+        "201":
+          description: Upload processed (status completed or failed)
           content:
             application/json:
               schema: { $ref: "#/components/schemas/UploadResult" }
-        "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
         "413":
           description: File too large
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
 
+  /api/data/uploads:
+    get:
+      tags: [data]
+      summary: The tenant's uploads, newest first
+      x-status: implemented
+      parameters:
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+      responses:
+        "200":
+          description: A page of uploads (without full reports)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, meta]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/UploadSummary" }
+                  meta: { $ref: "#/components/schemas/PageMeta" }
+
   /api/data/uploads/{upload_id}:
     get:
       tags: [data]
       summary: Upload status and validation report
-      x-status: proposed-addition
+      x-status: implemented
       parameters:
         - name: upload_id
           in: path
@@ -485,7 +569,7 @@ components:
       type: object
       required: [email, password]
       properties:
-        email: { type: string, format: email }
+        email: { type: string, description: Case-insensitive; emails are unique across tenants }
         password: { type: string, format: password }
     LoginResponse:
       type: object
@@ -506,26 +590,89 @@ components:
         email: { type: string, format: email }
         role: { $ref: "#/components/schemas/UserRole" }
 
-    UploadResult:
+    ApiKey:
       type: object
-      required: [upload_id, status]
+      required: [api_key_id, name, key_prefix, is_active, created_at]
+      properties:
+        api_key_id: { type: integer }
+        name: { type: string }
+        key_prefix: { type: string, examples: [dcy_MxzCPUqR] }
+        is_active: { type: boolean }
+        created_at: { type: string, format: date-time }
+        last_used_at: { type: [string, "null"], format: date-time }
+    ApiKeyCreated:
+      allOf:
+        - $ref: "#/components/schemas/ApiKey"
+        - type: object
+          required: [api_key]
+          properties:
+            api_key: { type: string, description: Send as the X-API-Key header }
+
+    UploadStatus:
+      type: string
+      enum: [processing, completed, failed]
+    UploadSummary:
+      type: object
+      required: [upload_id, filename, file_type, status, rows_received, rows_loaded, rows_rejected, created_at]
       properties:
         upload_id: { type: string, format: uuid }
         filename: { type: string }
-        status: { type: string, enum: [queued, processing, completed, failed] }
+        file_type: { type: string, enum: [csv, excel, json, unknown] }
+        status: { $ref: "#/components/schemas/UploadStatus" }
         rows_received: { type: integer }
         rows_loaded: { type: integer }
         rows_rejected: { type: integer }
-        validation:
+        created_at: { type: string, format: date-time }
+    UploadResult:
+      allOf:
+        - $ref: "#/components/schemas/UploadSummary"
+        - type: object
+          required: [customers_updated]
+          properties:
+            customers_updated: { type: integer, description: Distinct customers in this file }
+            error_message: { type: [string, "null"] }
+            report: { $ref: "#/components/schemas/ValidationReport" }
+    ValidationReport:
+      type: [object, "null"]
+      properties:
+        rows_received: { type: integer }
+        rows_loaded: { type: integer }
+        rows_rejected: { type: integer }
+        column_mapping:
+          description: Source column to standard column, e.g. "Grand Total" to grand_total
+          type: object
+          additionalProperties: { type: string }
+        unmapped_columns: { type: array, items: { type: string } }
+        missing_required_columns:
+          description: Only on failed uploads
+          type: array
+          items: { type: string }
+        missing_values:
+          description: Empty cells per standard column
+          type: object
+          additionalProperties: { type: integer }
+        invalid_values:
+          description: Values that could not be parsed or are out of range, per column
+          type: object
+          additionalProperties: { type: integer }
+        duplicate_rows: { type: integer }
+        rejection_reasons:
+          type: object
+          additionalProperties: { type: integer }
+          examples: [{ "missing order_date": 6, "negative price": 6, "duplicate row": 15 }]
+        rejected_sample:
+          type: array
+          items:
+            type: object
+            properties:
+              row: { type: integer, description: Line number in the file, header is line 1 }
+              reasons: { type: array, items: { type: string } }
+        warnings: { type: array, items: { type: string } }
+        date_range:
           type: object
           properties:
-            missing_values: { type: object, additionalProperties: { type: integer } }
-            duplicate_rows: { type: integer }
-            invalid_values: { type: object, additionalProperties: { type: integer } }
-            column_mapping:
-              description: Source column to standard column, e.g. "Grand Total" to grand_total
-              type: object
-              additionalProperties: { type: string }
+            from: { type: string, format: date }
+            to: { type: string, format: date }
 
     KpiResponse:
       type: object
@@ -594,6 +741,13 @@ components:
         recency: { type: [integer, "null"], description: Days since last purchase }
         frequency: { type: [integer, "null"] }
         monetary: { type: [number, "null"] }
+        first_order_date: { type: [string, "null"], format: date }
+        last_order_date: { type: [string, "null"], format: date }
+        tenure_days: { type: [integer, "null"] }
+        avg_order_value: { type: [number, "null"] }
+        total_items: { type: [integer, "null"] }
+        distinct_categories: { type: [integer, "null"] }
+        cancellation_rate: { type: [number, "null"], minimum: 0, maximum: 1 }
         churn_score: { type: [number, "null"], minimum: 0, maximum: 1 }
         customer_segment: { type: [string, "null"] }
     CustomerPage:

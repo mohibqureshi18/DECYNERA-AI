@@ -1,15 +1,9 @@
-from fastapi.testclient import TestClient
-
-from app.main import app
-
-
-def test_health_returns_status() -> None:
-    client = TestClient(app)
+def test_health_returns_status(client) -> None:
     res = client.get("/api/health")
     assert res.status_code == 200
     body = res.json()
-    assert body["status"] in {"ok", "degraded"}
-    assert body["database"] in {"up", "down"}
+    assert body["status"] == "ok"
+    assert body["database"] == "up"
     assert "mock_mode" in body
 
 

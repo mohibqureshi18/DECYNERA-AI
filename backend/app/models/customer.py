@@ -19,5 +19,13 @@ class Customer(TenantScopedMixin, TimestampMixin, Base):
     recency: Mapped[int | None] = mapped_column(Integer)  # days since last purchase
     frequency: Mapped[int | None] = mapped_column(Integer)  # number of orders
     monetary: Mapped[Decimal | None] = mapped_column(Numeric(14, 2))  # total spend
+    # Extra features from feature extraction (Weeks 4-5), inputs for churn and segmentation.
+    first_order_date: Mapped[date | None] = mapped_column(Date)
+    last_order_date: Mapped[date | None] = mapped_column(Date)
+    tenure_days: Mapped[int | None] = mapped_column(Integer)
+    avg_order_value: Mapped[Decimal | None] = mapped_column(Numeric(14, 2))
+    total_items: Mapped[int | None] = mapped_column(Integer)
+    distinct_categories: Mapped[int | None] = mapped_column(Integer)
+    cancellation_rate: Mapped[float | None] = mapped_column(Float)
     churn_score: Mapped[float | None] = mapped_column(Float)  # 0..1
     customer_segment: Mapped[str | None] = mapped_column(String(64))

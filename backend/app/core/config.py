@@ -11,12 +11,15 @@ class Settings(BaseSettings):
     app_name: str = "DECYNERA AI"
     environment: str = "development"
     api_prefix: str = "/api"
-    version: str = "0.1.0"
+    version: str = "0.2.0"
 
     database_url: str = "postgresql+psycopg://decynera:decynera@localhost:5432/decynera"
     redis_url: str = "redis://localhost:6379/0"
     cors_origins: str = "http://localhost:5173"
     secret_key: str = "change-me"
+    jwt_algorithm: str = "HS256"
+    access_token_expire_minutes: int = 60 * 8
+    max_upload_mb: int = 50
 
     # When true, endpoints return clearly-labelled simulated data (spec section 16).
     mock_mode: bool = True

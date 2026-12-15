@@ -13,3 +13,18 @@
 
 Week 1 task: run `python -m preprocessing.inspect_dataset data/raw/<file>.csv` from this folder
 to print the real column names, types and missing values before writing any cleaning code.
+
+## Where the production pipeline lives
+
+The cleaning, validation, standardization and feature code that runs on every upload is in
+`backend/app/pipeline/` (so the API container can use it). Use it from notebooks:
+
+```python
+import sys; sys.path.insert(0, "../backend")
+from app.pipeline.standardize import standardize
+from app.pipeline.validate import validate
+from app.pipeline.features import customer_features
+```
+
+When the real Kaggle file is inspected, add any new column names to `ALIASES` in
+`standardize.py` and any new status spellings to `STATUS_CANONICAL`.

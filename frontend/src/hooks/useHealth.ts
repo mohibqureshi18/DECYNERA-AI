@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { getHealth, type HealthResponse } from "../services/api";
+import { api, type HealthResponse } from "../services/api";
 
 export function useHealth(pollMs = 30_000) {
   const [health, setHealth] = useState<HealthResponse | null>(null);
@@ -8,7 +8,7 @@ export function useHealth(pollMs = 30_000) {
   useEffect(() => {
     let alive = true;
     const load = () =>
-      getHealth()
+      api.health()
         .then((h) => alive && (setHealth(h), setError(null)))
         .catch((e: Error) => alive && (setHealth(null), setError(e.message)));
     load();
