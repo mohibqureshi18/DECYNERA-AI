@@ -27,7 +27,7 @@ def upload(client, headers, name, content: bytes):
 
 def test_csv_upload_report(client, tenants, db) -> None:
     res = upload(client, login(client, "manager@tenant-a.com"), "orders.csv", GOOD_CSV.encode())
-    assert res.status_code == 201, res.text
+    assert res.status_code == 202, res.text
     body = res.json()
     assert body["status"] == "completed"
     assert body["rows_received"] == 7
@@ -59,7 +59,7 @@ def test_member_cannot_upload(client, tenants) -> None:
 
 def test_api_key_can_upload(client, tenants) -> None:
     res = upload(client, {"X-API-Key": tenants["a"]["api_key"]}, "orders.csv", GOOD_CSV.encode())
-    assert res.status_code == 201
+    assert res.status_code == 202
     assert res.json()["status"] == "completed"
 
 
@@ -79,7 +79,7 @@ def test_tenant_isolation(client, tenants, db) -> None:
 
 def test_missing_required_columns_fails_cleanly(client, tenants) -> None:
     res = upload(client, login(client, "owner@tenant-a.com"), "bad.csv", b"foo,bar\n1,2\n")
-    assert res.status_code == 201
+    assert res.status_code == 202
     body = res.json()
     assert body["status"] == "failed"
     assert "order_date" in body["report"]["missing_required_columns"]

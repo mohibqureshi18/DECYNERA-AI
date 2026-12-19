@@ -63,6 +63,136 @@ export interface Page<T> {
   meta: { page: number; page_size: number; total: number };
 }
 
+export type PeriodName = "30d" | "90d" | "12m" | "all";
+
+export interface Period {
+  date_from: string;
+  date_to: string;
+  days: number;
+  data_from: string;
+  data_to: string;
+}
+
+export interface KpiValues {
+  total_revenue: number;
+  total_orders: number;
+  active_customers: number;
+  avg_order_value: number;
+  items_sold: number;
+  cancellation_rate: number;
+}
+
+export interface Insight {
+  severity: "good" | "warning" | "critical";
+  type: string;
+  message: string;
+}
+
+export interface KpiResponse {
+  is_simulated: boolean;
+  currency: string;
+  period: Period;
+  kpis: KpiValues;
+  previous: KpiValues | null;
+  change_pct: Record<"total_revenue" | "total_orders" | "active_customers" | "avg_order_value", number | null>;
+  insights: Insight[];
+}
+
+export interface SalesResponse {
+  is_simulated: boolean;
+  currency: string;
+  period: Period;
+  granularity: "day" | "week" | "month";
+  series: { period: string; revenue: number; orders: number; partial: boolean }[];
+  by_category: { category: string; revenue: number; orders: number; items: number; revenue_share: number }[];
+  by_payment_method: { payment_method: string; orders: number }[];
+  by_order_status: { order_status: string; orders: number }[];
+}
+
+export interface Customer {
+  customer_id: string;
+  customer_since: string | null;
+  first_order_date: string | null;
+  last_order_date: string | null;
+  recency: number | null;
+  frequency: number | null;
+  monetary: number | null;
+  avg_order_value: number | null;
+  tenure_days: number | null;
+  cancellation_rate: number | null;
+  r_score: number | null;
+  f_score: number | null;
+  m_score: number | null;
+  customer_segment: string | null;
+  churn_score: number | null;
+  risk_level: "low" | "medium" | "high" | null;
+}
+
+export interface Segment {
+  segment: string;
+  description: string;
+  customers: number;
+  customer_share: number;
+  revenue_share: number;
+  avg_recency: number;
+  avg_frequency: number;
+  avg_monetary: number;
+}
+
+export interface RfmSummary {
+  is_simulated: boolean;
+  snapshot_date: string | null;
+  customers: number;
+  averages: { recency: number; frequency: number; monetary: number } | null;
+  segments: Segment[];
+  churn: {
+    scored_customers: number;
+    high_risk: number;
+    medium_risk: number;
+    low_risk: number;
+    distribution: { from: number; to: number; customers: number }[];
+  } | null;
+  churn_model_version: number | null;
+}
+
+export interface ModelScores {
+  precision: number;
+  recall: number;
+  f1: number;
+  accuracy: number;
+  roc_auc?: number;
+}
+
+export interface ChurnModel {
+  model_run_id: number;
+  version: number;
+  algorithm: string;
+  horizon_days: number | null;
+  cutoff_date: string | null;
+  n_customers: number;
+  churn_rate: number | null;
+  metrics: {
+    evaluation: string;
+    train_customers: number;
+    test_customers: number;
+    baseline_recency_rule: ModelScores;
+    models: Record<string, ModelScores>;
+    selected_model: string;
+  };
+  feature_importance: { feature: string; importance: number }[] | null;
+  created_at: string;
+  target_definition: string;
+}
+
+export interface CustomerQuery {
+  page?: number;
+  page_size?: number;
+  segment?: string;
+  min_churn_score?: number;
+  search?: string;
+  sort?: string;
+}
+
 export class ApiError extends Error {
   constructor(
     public status: number,
@@ -112,5 +242,16 @@ export const api = {
   },
   listUploads: (page = 1, pageSize = 10) => request<Page<Upload>>(`/data/uploads?page=${page}&page_size=${pageSize}`),
   getUpload: (id: string) => request<Upload>(`/data/uploads/${id}`),
+  kpis: (period: PeriodName) => request<KpiResponse>(`/dashboard/kpis?period=${period}`),
+  sales: (period: PeriodName, granularity: "day" | "week" | "month") =>
+    request<SalesResponse>(`/dashboard/sales?period=${period}&granularity=${granularity}`),
+  rfm: () => request<RfmSummary>("/customers/rfm"),
+  customers: (q: CustomerQuery) => {
+    const params = new URLSearchParams();
+    Object.entries(q).forEach(([k, v]) => v !== undefined && v !== "" && params.set(k, String(v)));
+    return request<Page<Customer> & { is_simulated: boolean }>(`/customers?${params}`);
+  },
+  churnModel: () => request<ChurnModel>("/customers/churn/model"),
+  trainChurn: () => request<ChurnModel>("/customers/churn/train", { method: "POST" }),
 };
 

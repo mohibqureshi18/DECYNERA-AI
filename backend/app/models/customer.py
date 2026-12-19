@@ -27,5 +27,8 @@ class Customer(TenantScopedMixin, TimestampMixin, Base):
     total_items: Mapped[int | None] = mapped_column(Integer)
     distinct_categories: Mapped[int | None] = mapped_column(Integer)
     cancellation_rate: Mapped[float | None] = mapped_column(Float)
-    churn_score: Mapped[float | None] = mapped_column(Float)  # 0..1
+    r_score: Mapped[int | None] = mapped_column(Integer)  # 1..5, 5 = most recent
+    f_score: Mapped[int | None] = mapped_column(Integer)
+    m_score: Mapped[int | None] = mapped_column(Integer)
+    churn_score: Mapped[float | None] = mapped_column(Float)  # 0..1, P(no purchase in 90 days)
     customer_segment: Mapped[str | None] = mapped_column(String(64))

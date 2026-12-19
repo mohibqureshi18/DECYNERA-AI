@@ -42,6 +42,21 @@ services:
       - ./backend:/app
     command: sh -c "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload"
 
+  worker:
+    build: ./backend
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-decynera}:${POSTGRES_PASSWORD:-decynera}@db:5432/${POSTGRES_DB:-decynera}
+      REDIS_URL: redis://redis:6379/0
+    depends_on:
+      backend:
+        condition: service_started
+      redis:
+        condition: service_healthy
+    volumes:
+      - ./backend:/app   # shares backend/var (uploaded files, trained models) with the API
+    command: celery -A app.worker worker --loglevel=info --concurrency=2
+
   frontend:
     build: ./frontend
     environment:

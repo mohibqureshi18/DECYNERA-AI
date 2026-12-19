@@ -69,7 +69,7 @@ export default function Sidebar() {
           </div>
         ))}
       </nav>
-      <div className="px-6 py-4 text-xs text-indigo-400">v0.2.0 · Data pipeline</div>
+      <div className="px-6 py-4 text-xs text-indigo-400">v0.3.0 · BI and customers</div>
     </aside>
   );
 }

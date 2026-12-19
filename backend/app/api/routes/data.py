@@ -10,33 +10,38 @@ from app.core.errors import AppError
 from app.database.session import get_db
 from app.models import DataUpload
 from app.schemas.data import PageMeta, UploadOut, UploadPage
-from app.services.ingestion import process_upload
+from app.services.ingestion import create_upload
+from app.worker import process_upload_task
 
 router = APIRouter(prefix="/data", tags=["data"])
 
 
-@router.post("/upload", response_model=UploadOut, status_code=status.HTTP_201_CREATED)
+@router.post("/upload", response_model=UploadOut, status_code=status.HTTP_202_ACCEPTED)
 async def upload_data(
     file: UploadFile = File(..., description="CSV, XLSX or JSON order data"),
     principal: Principal = Depends(require_roles("owner", "manager", "api")),
     db: Session = Depends(get_db),
 ) -> DataUpload:
-    """Run the processing pipeline on one file and store valid rows for the caller's tenant.
+    """Accept a file and queue it for the processing pipeline (Celery worker).
 
-    A file that cannot be read, or lacks required columns, is recorded with status `failed`
-    and returned with 201 so the UI can show the report. Week 8 moves this to Celery.
+    Returns 202 with status `processing`; poll GET /data/uploads/{upload_id} until it is
+    `completed` or `failed`. With CELERY_EAGER=true the work runs inline and the response
+    already carries the final status.
     """
     limit = get_settings().max_upload_mb * 1024 * 1024
     content = await file.read(limit + 1)
     if len(content) > limit:
         raise AppError(413, f"File is larger than {get_settings().max_upload_mb} MB")
-    return process_upload(
+    upload = create_upload(
         db,
         tenant_id=principal.tenant_id,
         user_id=principal.user_id,
         filename=file.filename or "upload",
         content=content,
     )
+    process_upload_task.delay(str(upload.upload_id))
+    db.refresh(upload)
+    return upload
 
 
 @router.get("/uploads", response_model=UploadPage)

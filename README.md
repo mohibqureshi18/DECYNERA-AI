@@ -11,7 +11,9 @@ recommendations with human approval and outcome feedback. Final Year Project, te
 ```
 backend/        FastAPI + SQLAlchemy + PostgreSQL (Member 1)
   alembic/          database migrations
-  app/api/          routers: health, auth, data (more from Week 6)
+  app/api/          routers: health, auth, data, dashboard, customers
+  app/intelligence/ Module 1 (business.py), Module 2 (customers.py, churn.py)
+  app/worker.py     Celery app and background tasks
   app/pipeline/     Layer 2: extract, standardize, validate, features
   app/core/         settings, logging
   app/database/     engine, session, Base
@@ -31,7 +33,7 @@ frontend/       React + Vite + TypeScript + Tailwind (Member 3)
 ml/             dataset inspection, preprocessing, RFM, churn (Member 2)
 rag/            document processing, embeddings, ChromaDB (Weeks 13-14)
 docs/openapi.yaml   shared API contract (draft for team review)
-docker-compose.yml  Postgres 16, Redis 7, backend, frontend
+docker-compose.yml  Postgres 16, Redis 7, backend, Celery worker, frontend
 ```
 
 ## Quick start (Docker)
@@ -69,6 +71,9 @@ cp .env.example .env
 alembic upgrade head
 python -m app.scripts.seed_demo
 uvicorn app.main:app --reload
+# second terminal: the worker that processes uploads
+celery -A app.worker worker --loglevel=info --pool=solo   # --pool=solo is needed on Windows
+# (or set CELERY_EAGER=true in backend/.env to skip the worker and process uploads inline)
 pytest                      # SQLite in memory; set TEST_DATABASE_URL to test on Postgres
 
 # Frontend (new terminal)
@@ -98,6 +103,28 @@ sidebar and KPI placeholders, docker-compose, OpenAPI contract.
 
 Performance: about 10 seconds per 100k rows, processed synchronously. The real dataset
 (about 580k rows) takes roughly a minute; Celery moves this to the background in Week 8.
+
+### Weeks 6-9: Business Intelligence and Customer Intelligence (done, v0.3.0)
+
+| Area | What works |
+|---|---|
+| Module 1 | `GET /api/dashboard/kpis`: revenue, orders, active customers, average order value, items, cancellation rate, change against the previous period, and rule-based risks (revenue drop, high cancellations, customer decline, category decline). `GET /api/dashboard/sales`: revenue trend by day, week or month, and breakdowns by category, payment method and order status |
+| Module 2 | RFM scores (quintiles 1-5) and 11 named segments (Champions, Loyal, At Risk, Cannot Lose Them, ...), refreshed after every upload. `GET /api/customers` with segment, risk, search and sorting; `GET /api/customers/rfm` summary |
+| Churn model | Label, training and evaluation described below. Logistic regression and random forest compared with a recency-rule baseline; the best F1 is saved as a versioned model (`model_runs` table) and scores every customer. Re-scored after each upload |
+| Background jobs | Uploads run in a Celery worker with Redis. The API returns 202 and the page polls until the upload finishes |
+| Mock mode | With no data and `MOCK_MODE=true`, the dashboard and RFM summary use a generated sample and show a "Simulated" banner (`is_simulated: true`) |
+| Frontend | Dashboard with period selector, KPI cards with change, risk notices and four Recharts charts. Customer Intelligence page with segment chart, churn-risk histogram, churn alerts, model card with metrics and a Train/Retrain button, and a searchable customer table |
+| Tests | 34 tests, passing on SQLite and PostgreSQL |
+
+**Churn label (confirm with your supervisor).** There is no churn column in the data, so the
+label is built from behaviour: take a cutoff date 90 days before the latest order; a customer
+who bought before the cutoff is *churned* if they made no valid purchase in the 90 days after
+it. Features come only from orders up to the cutoff, so the model never sees the future.
+Scores then estimate the chance of no purchase in the next 90 days.
+
+**Metrics so far are on synthetic data.** On the generated sample the model reaches F1 of about
+0.8, only slightly above the recency-rule baseline, because the generator has simple behaviour.
+Re-run training on the real Kaggle data before quoting any numbers in the report.
 
 ### Feature rules to confirm as a team
 1. Recency is counted from the day after the latest order in the tenant's data, not from today,

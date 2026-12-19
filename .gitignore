@@ -31,3 +31,6 @@ rag/vector_store/chroma/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Runtime files (uploads waiting for the worker, trained models)
+backend/var/

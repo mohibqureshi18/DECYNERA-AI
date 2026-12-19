@@ -25,8 +25,14 @@ def generate(rows: int = 3000, seed: int = 7) -> pd.DataFrame:
     weights /= weights.sum()
     cust = rng.choice(customers, size=rows, p=weights)
     since = {c: pd.Timestamp("2016-07-01") + pd.DateOffset(months=int(rng.integers(0, 24))) for c in customers}
-    dates = [since[c] + pd.Timedelta(days=int(rng.integers(0, 600))) for c in cust]
-    dates = [min(d, pd.Timestamp("2018-08-28")) for d in dates]
+    end = pd.Timestamp("2018-08-28")
+    # Each customer is active for a random span after signing up (some stop buying early),
+    # so the data has real churn behaviour. Dates never pass the end of the dataset.
+    active_days = {c: int(rng.integers(30, 720)) for c in customers}
+    dates = [
+        since[c] + pd.Timedelta(days=int(rng.integers(0, max(1, min(active_days[c], (end - since[c]).days)))))
+        for c in cust
+    ]
     price = rng.choice([199, 499, 899, 1299, 2499, 5999, 15999, 34999], size=rows).astype(float)
     qty = rng.choice([1, 1, 1, 2, 3], size=rows)
     df = pd.DataFrame({

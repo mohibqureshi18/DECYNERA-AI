@@ -42,6 +42,13 @@ function CountTable({ title, data, keyLabel }: { title: string; data?: Record<st
 export default function UploadReportView({ upload }: { upload: Upload }) {
   const r = upload.report ?? {};
   const failed = upload.status === "failed";
+  if (upload.status === "processing") {
+    return (
+      <section className="rounded-xl border border-slate-200 bg-white p-5 text-sm text-slate-600">
+        <span className="font-medium text-slate-900">{upload.filename}</span> is being validated and loaded…
+      </section>
+    );
+  }
 
   return (
     <section className="rounded-xl border border-slate-200 bg-white p-5">

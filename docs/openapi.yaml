@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: DECYNERA AI API
-  version: 0.2.0-draft
+  version: 0.3.0-draft
   summary: Decision Intelligence as a Service
   description: |
     Shared API contract for the DECYNERA AI MVP (Week 1 draft for team review).
@@ -145,13 +145,14 @@ paths:
       summary: Upload business data (CSV, XLSX or JSON). Roles owner, manager, api.
       x-status: implemented
       description: |
-        Runs extraction, standardization and validation (Layer 2), stores valid rows in
-        business_records for the caller's tenant, and recomputes customer features (RFM and
-        others). Processing is synchronous for now (about 10 s per 100k rows); Week 8 moves
-        it to Celery and this endpoint will then return 202 with status `processing`.
+        Stores the file and queues it for the Celery worker, then returns 202 with status
+        `processing`. Poll `GET /api/data/uploads/{upload_id}` (every 1-2 s) until the status
+        is `completed` or `failed`. About 10 s per 100k rows.
 
-        A file that cannot be read or lacks required columns still returns 201, with
-        status `failed`, `error_message` and a report, so the UI can explain the problem.
+        The worker runs extraction, standardization and validation (Layer 2), stores valid
+        rows in business_records, recomputes customer features, RFM segments and (if a churn
+        model exists) churn scores. A file that cannot be read or lacks required columns ends
+        as `failed`, with `error_message` and a report, so the UI can explain the problem.
         Required: an order date column and grand_total (or price and quantity).
       requestBody:
         required: true
@@ -169,8 +170,8 @@ paths:
                   enum: [orders]
                   default: orders
       responses:
-        "201":
-          description: Upload processed (status completed or failed)
+        "202":
+          description: Upload accepted (status processing; final status when CELERY_EAGER=true)
           content:
             application/json:
               schema: { $ref: "#/components/schemas/UploadResult" }
@@ -225,8 +226,16 @@ paths:
   /api/dashboard/kpis:
     get:
       tags: [dashboard]
-      summary: Headline business KPIs
+      summary: Headline KPIs, change against the previous period, and business risks
+      x-status: implemented
+      description: |
+        The window ends on the latest order date in the tenant's data (the dataset is
+        historical) and spans `period`, unless explicit dates are given. Changes compare with
+        the previous window of the same length. Cancelled and refunded orders are excluded
+        from revenue and order counts. Returns 404 `no_data` when the tenant has no data and
+        MOCK_MODE is off; with MOCK_MODE on, a generated sample is used and `is_simulated` is true.
       parameters:
+        - $ref: "#/components/parameters/PeriodName"
         - $ref: "#/components/parameters/DateFrom"
         - $ref: "#/components/parameters/DateTo"
       responses:
@@ -236,16 +245,23 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/KpiResponse" }
         "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/ValidationError" }
 
   /api/dashboard/sales:
     get:
       tags: [dashboard]
-      summary: Sales analysis over time and by category
+      summary: Revenue and orders over time, by category, payment method and order status
+      x-status: implemented
       parameters:
+        - name: period
+          in: query
+          schema: { type: string, enum: ["30d", "90d", "12m", all], default: "12m" }
         - $ref: "#/components/parameters/DateFrom"
         - $ref: "#/components/parameters/DateTo"
         - name: granularity
           in: query
+          description: Weeks start on Monday. Daily is limited to one year.
           schema: { type: string, enum: [day, week, month], default: month }
       responses:
         "200":
@@ -254,25 +270,33 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/SalesResponse" }
         "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/ValidationError" }
 
   /api/customers:
     get:
       tags: [customers]
-      summary: List customers with RFM values, segment and churn score
+      summary: Customers with RFM values, segment and churn score
+      x-status: implemented
+      description: For churn alerts use `min_churn_score=0.7&sort=-monetary`.
       parameters:
         - $ref: "#/components/parameters/Page"
         - $ref: "#/components/parameters/PageSize"
         - name: segment
           in: query
-          schema: { type: string }
+          schema: { $ref: "#/components/schemas/RfmSegment" }
         - name: min_churn_score
           in: query
           schema: { type: number, minimum: 0, maximum: 1 }
+        - name: search
+          in: query
+          description: Customer ID starts with
+          schema: { type: string, maxLength: 64 }
         - name: sort
           in: query
           schema:
             type: string
-            enum: [churn_score, -churn_score, monetary, -monetary, recency, -recency]
+            enum: [churn_score, -churn_score, monetary, -monetary, recency, -recency, frequency, -frequency]
             default: -churn_score
       responses:
         "200":
@@ -281,11 +305,13 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/CustomerPage" }
         "401": { $ref: "#/components/responses/Unauthorized" }
+        "422": { $ref: "#/components/responses/ValidationError" }
 
   /api/customers/rfm:
     get:
       tags: [customers]
-      summary: RFM summary and segment distribution
+      summary: RFM averages, segment distribution and churn-risk distribution
+      x-status: implemented
       responses:
         "200":
           description: RFM analysis for the tenant
@@ -293,6 +319,58 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/RfmSummary" }
         "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/customers/{customer_id}:
+    get:
+      tags: [customers]
+      summary: One customer
+      x-status: implemented
+      parameters:
+        - name: customer_id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: The customer
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Customer" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/customers/churn/model:
+    get:
+      tags: [customers]
+      summary: The active churn model and its evaluation
+      x-status: implemented
+      responses:
+        "200":
+          description: Active model
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ChurnModel" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/customers/churn/train:
+    post:
+      tags: [customers]
+      summary: Train and evaluate the churn model, then score every customer (owner, manager)
+      x-status: implemented
+      description: |
+        Label: a customer who bought before the cutoff (latest order date minus 90 days) is
+        churned if they made no valid purchase in the 90 days after it. Logistic regression and
+        random forest are compared with a recency rule baseline on a stratified 25% hold-out;
+        the best F1 is refitted on all data and saved as a new version. Returns 422
+        `insufficient_data` with fewer than 100 labelled customers or 10 per class.
+      responses:
+        "201":
+          description: New model version
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ChurnModel" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "422": { $ref: "#/components/responses/ValidationError" }
 
   /api/recommendations:
     get:
@@ -467,6 +545,11 @@ components:
       name: date_to
       in: query
       schema: { type: string, format: date }
+    PeriodName:
+      name: period
+      in: query
+      description: Ignored when date_from is given. The window ends on the latest order date.
+      schema: { type: string, enum: ["30d", "90d", "12m", all], default: "90d" }
     RecommendationId:
       name: id
       in: path
@@ -674,41 +757,78 @@ components:
             from: { type: string, format: date }
             to: { type: string, format: date }
 
+    Period:
+      type: object
+      required: [date_from, date_to, days, data_from, data_to]
+      properties:
+        date_from: { type: string, format: date }
+        date_to: { type: string, format: date }
+        days: { type: integer }
+        data_from: { type: string, format: date, description: Earliest order in the tenant's data }
+        data_to: { type: string, format: date, description: Latest order in the tenant's data }
+
+    KpiValues:
+      type: object
+      required: [total_revenue, total_orders, active_customers, avg_order_value, items_sold, cancellation_rate]
+      properties:
+        total_revenue: { type: number }
+        total_orders: { type: integer }
+        active_customers: { type: integer }
+        avg_order_value: { type: number }
+        items_sold: { type: integer }
+        cancellation_rate: { type: number, description: Share of all orders cancelled or refunded, 0 to 1 }
+
     KpiResponse:
       type: object
-      required: [is_simulated, period, kpis]
+      required: [is_simulated, currency, period, kpis, previous, change_pct, insights]
       properties:
         is_simulated: { type: boolean }
-        period:
-          type: object
-          properties:
-            date_from: { type: string, format: date }
-            date_to: { type: string, format: date }
-        kpis:
-          type: object
-          properties:
-            total_revenue: { type: number }
-            total_orders: { type: integer }
-            active_customers: { type: integer }
-            avg_order_value: { type: number }
-            cancellation_rate: { type: number, description: 0 to 1 }
-            revenue_change_pct: { type: number, description: Versus the previous period of equal length }
         currency: { type: string, default: PKR }
+        period: { $ref: "#/components/schemas/Period" }
+        kpis: { $ref: "#/components/schemas/KpiValues" }
+        previous:
+          description: Same values for the previous window, or null when the data does not reach back
+          oneOf:
+            - $ref: "#/components/schemas/KpiValues"
+            - type: "null"
+        change_pct:
+          type: object
+          description: Percent change against the previous window; null when there is none
+          properties:
+            total_revenue: { type: [number, "null"] }
+            total_orders: { type: [number, "null"] }
+            active_customers: { type: [number, "null"] }
+            avg_order_value: { type: [number, "null"] }
+        insights:
+          type: array
+          description: Rule-based business risks and highlights (Module 1)
+          items:
+            type: object
+            required: [severity, type, message]
+            properties:
+              severity: { type: string, enum: [good, warning, critical] }
+              type:
+                type: string
+                examples: [revenue_drop, revenue_growth, high_cancellations, customer_decline, category_decline]
+              message: { type: string }
 
     SalesResponse:
       type: object
-      required: [is_simulated, series]
+      required: [is_simulated, period, granularity, series, by_category, by_payment_method, by_order_status]
       properties:
         is_simulated: { type: boolean }
+        currency: { type: string, default: PKR }
+        period: { $ref: "#/components/schemas/Period" }
         granularity: { type: string, enum: [day, week, month] }
         series:
           type: array
           items:
             type: object
             properties:
-              period: { type: string, examples: ["2017-03"] }
+              period: { type: string, description: First day of the bucket, e.g. "2018-03" or "2018-03-05" }
               revenue: { type: number }
               orders: { type: integer }
+              partial: { type: boolean, description: The window cuts this bucket short }
         by_category:
           type: array
           items:
@@ -717,6 +837,8 @@ components:
               category: { type: string }
               revenue: { type: number }
               orders: { type: integer }
+              items: { type: integer }
+              revenue_share: { type: number }
         by_payment_method:
           type: array
           items:
@@ -732,24 +854,36 @@ components:
               order_status: { type: string }
               orders: { type: integer }
 
+    RfmSegment:
+      type: string
+      enum: [Champions, Loyal, Potential Loyalist, New Customers, Promising, Need Attention,
+             About to Sleep, At Risk, Cannot Lose Them, Hibernating, Lost]
+
     Customer:
       type: object
       required: [customer_id]
       properties:
         customer_id: { type: string, description: Customer ID from the source data }
         customer_since: { type: [string, "null"], format: date }
-        recency: { type: [integer, "null"], description: Days since last purchase }
-        frequency: { type: [integer, "null"] }
-        monetary: { type: [number, "null"] }
         first_order_date: { type: [string, "null"], format: date }
         last_order_date: { type: [string, "null"], format: date }
-        tenure_days: { type: [integer, "null"] }
+        recency: { type: [integer, "null"], description: Days from last valid order to the day after the latest order in the data }
+        frequency: { type: [integer, "null"], description: Valid orders }
+        monetary: { type: [number, "null"], description: Spend on valid orders }
         avg_order_value: { type: [number, "null"] }
+        tenure_days: { type: [integer, "null"] }
         total_items: { type: [integer, "null"] }
         distinct_categories: { type: [integer, "null"] }
         cancellation_rate: { type: [number, "null"], minimum: 0, maximum: 1 }
-        churn_score: { type: [number, "null"], minimum: 0, maximum: 1 }
-        customer_segment: { type: [string, "null"] }
+        r_score: { type: [integer, "null"], minimum: 1, maximum: 5 }
+        f_score: { type: [integer, "null"], minimum: 1, maximum: 5 }
+        m_score: { type: [integer, "null"], minimum: 1, maximum: 5 }
+        customer_segment:
+          oneOf:
+            - $ref: "#/components/schemas/RfmSegment"
+            - type: "null"
+        churn_score: { type: [number, "null"], minimum: 0, maximum: 1, description: Chance of no purchase in the next 90 days }
+        risk_level: { type: [string, "null"], enum: [low, medium, high, null], description: "high >= 0.7, medium >= 0.4" }
     CustomerPage:
       type: object
       required: [is_simulated, items, meta]
@@ -762,12 +896,13 @@ components:
 
     RfmSummary:
       type: object
-      required: [is_simulated, segments]
+      required: [is_simulated, customers, segments]
       properties:
         is_simulated: { type: boolean }
-        snapshot_date: { type: string, format: date }
+        snapshot_date: { type: [string, "null"], format: date }
+        customers: { type: integer }
         averages:
-          type: object
+          type: [object, "null"]
           properties:
             recency: { type: number }
             frequency: { type: number }
@@ -777,9 +912,73 @@ components:
           items:
             type: object
             properties:
-              segment: { type: string, examples: [Champions, Loyal, At Risk, Lost] }
+              segment: { $ref: "#/components/schemas/RfmSegment" }
+              description: { type: string }
               customers: { type: integer }
+              customer_share: { type: number }
               revenue_share: { type: number }
+              avg_recency: { type: number }
+              avg_frequency: { type: number }
+              avg_monetary: { type: number }
+        churn:
+          type: [object, "null"]
+          description: Null until a churn model has scored the customers
+          properties:
+            scored_customers: { type: integer }
+            high_risk: { type: integer }
+            medium_risk: { type: integer }
+            low_risk: { type: integer }
+            distribution:
+              type: array
+              items:
+                type: object
+                properties:
+                  from: { type: number }
+                  to: { type: number }
+                  customers: { type: integer }
+        churn_model_version: { type: [integer, "null"] }
+
+    ModelScores:
+      type: object
+      properties:
+        precision: { type: number }
+        recall: { type: number }
+        f1: { type: number }
+        accuracy: { type: number }
+        roc_auc: { type: number }
+
+    ChurnModel:
+      type: object
+      required: [model_run_id, version, algorithm, n_customers, metrics, created_at, target_definition]
+      properties:
+        model_run_id: { type: integer }
+        version: { type: integer }
+        algorithm: { type: string, enum: [logistic_regression, random_forest] }
+        horizon_days: { type: integer, default: 90 }
+        cutoff_date: { type: string, format: date }
+        n_customers: { type: integer }
+        churn_rate: { type: number }
+        metrics:
+          type: object
+          properties:
+            evaluation: { type: string }
+            train_customers: { type: integer }
+            test_customers: { type: integer }
+            baseline_recency_rule: { $ref: "#/components/schemas/ModelScores" }
+            models:
+              type: object
+              additionalProperties: { $ref: "#/components/schemas/ModelScores" }
+            selected_model: { type: string }
+        feature_importance:
+          type: array
+          description: Permutation importance (drop in F1 when the feature is shuffled)
+          items:
+            type: object
+            properties:
+              feature: { type: string }
+              importance: { type: number }
+        created_at: { type: string, format: date-time }
+        target_definition: { type: string }
 
     Evidence:
       type: object

@@ -1,12 +1,15 @@
-"""Orchestrates Layer 2 for one upload: extract -> standardize -> validate -> load -> features."""
+"""Layer 2 for one upload: store file -> (worker) extract -> standardize -> validate -> load
+-> customer features -> RFM segments -> churn scores."""
 
 import logging
 import uuid
+from pathlib import Path, PurePath
 
 import pandas as pd
 from sqlalchemy import delete, insert, select
 from sqlalchemy.orm import Session
 
+from app.core.config import get_settings
 from app.models import BusinessRecord, Customer, DataUpload
 from app.models.enums import UploadStatus
 from app.pipeline.extract import ExtractionError, extract
@@ -18,22 +21,55 @@ log = logging.getLogger(__name__)
 CHUNK = 5000
 
 
-def process_upload(
+def create_upload(
     db: Session, *, tenant_id: int, user_id: int | None, filename: str, content: bytes
 ) -> DataUpload:
+    """Store the file and an upload row with status `processing`. The worker does the rest."""
     upload = DataUpload(
         upload_id=uuid.uuid4(),
         tenant_id=tenant_id,
         uploaded_by=user_id,
         filename=filename[:255],
-        file_type="unknown",
+        file_type=PurePath(filename).suffix.lower().lstrip(".")[:16] or "unknown",
         status=UploadStatus.processing,
     )
     db.add(upload)
-    db.flush()
+    path = _upload_path(upload.upload_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(content)
+    db.commit()
+    db.refresh(upload)
+    return upload
 
+
+def _upload_path(upload_id: uuid.UUID) -> Path:
+    return Path(get_settings().upload_dir) / f"{upload_id}.bin"
+
+
+def run_upload(db: Session, upload_id: uuid.UUID) -> DataUpload:
+    """Worker entry point: process a stored file, then refresh customer intelligence."""
+    upload = db.get(DataUpload, upload_id)
+    if upload is None:
+        raise ValueError(f"Upload {upload_id} not found")
+    path = _upload_path(upload_id)
     try:
-        raw, upload.file_type = extract(content, filename)
+        content = path.read_bytes()
+    except FileNotFoundError:
+        return _fail(db, upload, "The uploaded file is no longer available. Upload it again.")
+    try:
+        return process_file(db, upload, content)
+    except Exception as exc:  # noqa: BLE001  (never leave an upload stuck in "processing")
+        log.exception("Upload %s failed", upload_id)
+        db.rollback()
+        upload = db.get(DataUpload, upload_id)
+        return _fail(db, upload, f"Processing failed: {exc}")
+    finally:
+        path.unlink(missing_ok=True)
+
+
+def process_file(db: Session, upload: DataUpload, content: bytes) -> DataUpload:
+    try:
+        raw, upload.file_type = extract(content, upload.filename)
         upload.rows_received = len(raw)
         std, text, mapping, unmapped = standardize(raw)
         result = validate(std, text, mapping, unmapped)
@@ -46,13 +82,18 @@ def process_upload(
     except ExtractionError as exc:
         return _fail(db, upload, str(exc))
 
+    tenant_id = upload.tenant_id
     _load_records(db, tenant_id, upload.upload_id, result.clean)
     refresh_customer_features(db, tenant_id)
-    customers = int(result.clean["customer_id"].nunique())
+
+    from app.services.customer_intelligence import refresh_segments, score_churn
+
+    refresh_segments(db, tenant_id)
+    score_churn(db, tenant_id)
 
     upload.rows_loaded = result.report["rows_loaded"]
     upload.rows_rejected = result.report["rows_rejected"]
-    upload.customers_updated = customers  # customers that appear in this file
+    upload.customers_updated = int(result.clean["customer_id"].nunique())  # customers in this file
     upload.report = result.report
     upload.status = UploadStatus.completed
     db.commit()
@@ -104,6 +145,7 @@ def load_tenant_records(db: Session, tenant_id: int) -> pd.DataFrame:
         BusinessRecord.category,
         BusinessRecord.order_status,
         BusinessRecord.customer_since,
+        BusinessRecord.payment_method,
     ]
     result = db.execute(select(*cols).where(BusinessRecord.tenant_id == tenant_id))
     df = pd.DataFrame(result.all(), columns=[c.key for c in cols])

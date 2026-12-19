@@ -31,7 +31,13 @@ export default function DataUploadPage() {
     setBusy(true);
     setError(null);
     try {
-      const result = await api.uploadData(file);
+      let result = await api.uploadData(file);
+      setSelected(result);
+      // The worker processes the file in the background; poll until it finishes.
+      while (result.status === "processing") {
+        await new Promise((r) => setTimeout(r, 1500));
+        result = await api.getUpload(result.upload_id);
+      }
       setSelected(result);
       loadHistory();
     } catch (e) {

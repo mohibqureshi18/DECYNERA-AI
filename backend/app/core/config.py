@@ -11,7 +11,7 @@ class Settings(BaseSettings):
     app_name: str = "DECYNERA AI"
     environment: str = "development"
     api_prefix: str = "/api"
-    version: str = "0.2.0"
+    version: str = "0.3.0"
 
     database_url: str = "postgresql+psycopg://decynera:decynera@localhost:5432/decynera"
     redis_url: str = "redis://localhost:6379/0"
@@ -20,6 +20,11 @@ class Settings(BaseSettings):
     jwt_algorithm: str = "HS256"
     access_token_expire_minutes: int = 60 * 8
     max_upload_mb: int = 50
+    # Files wait here until the worker processes them; trained models are saved here.
+    upload_dir: str = "var/uploads"
+    model_dir: str = "var/models"
+    # true = run background jobs inline (tests, or local runs without a Celery worker).
+    celery_eager: bool = False
 
     # When true, endpoints return clearly-labelled simulated data (spec section 16).
     mock_mode: bool = True

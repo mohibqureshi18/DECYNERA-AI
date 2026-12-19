@@ -1,6 +1,14 @@
 """Tests run on SQLite in memory by default. Set TEST_DATABASE_URL to run them on PostgreSQL."""
 
 import os
+import tempfile
+
+# Must be set before the app is imported: background jobs run inline, files go to a temp dir.
+_TMP = tempfile.mkdtemp(prefix="decynera-test-")
+os.environ["CELERY_EAGER"] = "true"
+os.environ["UPLOAD_DIR"] = os.path.join(_TMP, "uploads")
+os.environ["MODEL_DIR"] = os.path.join(_TMP, "models")
+os.environ.setdefault("MOCK_MODE", "false")
 
 import pytest
 from fastapi.testclient import TestClient
@@ -11,7 +19,7 @@ from sqlalchemy.pool import StaticPool
 import app.models  # noqa: F401
 from app.core.security import generate_api_key, hash_password
 from app.database.base import Base
-from app.database.session import get_db
+from app.database.session import SessionLocal, get_db
 from app.main import app
 from app.models import ApiKey, Tenant, User
 from app.models.enums import UserRole
@@ -26,6 +34,10 @@ def engine():
     eng = create_engine(url, **kwargs)
     Base.metadata.drop_all(eng)
     Base.metadata.create_all(eng)
+    SessionLocal.configure(bind=eng)  # the Celery task opens its own sessions
+    from app.services.analytics_data import clear_cache
+
+    clear_cache()
     yield eng
     Base.metadata.drop_all(eng)
     eng.dispose()
