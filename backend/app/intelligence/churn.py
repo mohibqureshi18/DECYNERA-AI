@@ -13,8 +13,14 @@ To score customers today, the same features are computed on all orders, and the 
 estimates the probability of no purchase in the next HORIZON_DAYS.
 
 Two candidate models are trained (logistic regression and random forest, both with balanced
-class weights) and compared with a simple rule baseline (churn if recency > 90 days) on a
-stratified 25% hold-out. The model with the best F1 is refitted on all labelled customers.
+class weights) and compared on a stratified 25% hold-out with two baselines: "churn if
+recency > 90 days" and "everyone churns". The model with the best ROC AUC is refitted on all
+labelled customers.
+
+Why ROC AUC and not F1: in the real Kaggle data about 97% of customers do not buy again
+within 90 days. Predicting "everyone churns" then scores an F1 of about 0.98 on the churn
+class while being useless. ROC AUC, balanced accuracy and macro F1 are not fooled by that,
+so they decide; F1 for the churn class is still reported because the spec asks for it.
 """
 
 from dataclasses import dataclass
@@ -25,7 +31,15 @@ from sklearn.compose import ColumnTransformer
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.inspection import permutation_importance
 from sklearn.linear_model import LogisticRegression
-from sklearn.metrics import accuracy_score, f1_score, precision_score, recall_score, roc_auc_score
+from sklearn.metrics import (
+    accuracy_score,
+    average_precision_score,
+    balanced_accuracy_score,
+    f1_score,
+    precision_score,
+    recall_score,
+    roc_auc_score,
+)
 from sklearn.model_selection import train_test_split
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import FunctionTransformer, StandardScaler
@@ -114,9 +128,12 @@ def _scores(y_true, y_pred, y_prob=None) -> dict:
         "recall": round(float(recall_score(y_true, y_pred, zero_division=0)), 4),
         "f1": round(float(f1_score(y_true, y_pred, zero_division=0)), 4),
         "accuracy": round(float(accuracy_score(y_true, y_pred)), 4),
+        "balanced_accuracy": round(float(balanced_accuracy_score(y_true, y_pred)), 4),
+        "f1_macro": round(float(f1_score(y_true, y_pred, average="macro", zero_division=0)), 4),
     }
     if y_prob is not None and len(set(y_true)) > 1:
         out["roc_auc"] = round(float(roc_auc_score(y_true, y_prob)), 4)
+        out["pr_auc"] = round(float(average_precision_score(y_true, y_prob)), 4)
     return out
 
 
@@ -138,21 +155,24 @@ def train(records: pd.DataFrame, horizon_days: int = HORIZON_DAYS) -> TrainingRe
         "evaluation": "stratified 25% hold-out",
         "train_customers": int(len(X_tr)),
         "test_customers": int(len(X_te)),
+        "selection_metric": "roc_auc",
+        "test_churn_rate": round(float(y_te.mean()), 4),
         "baseline_recency_rule": _scores(y_te, (X_te["recency"] > 90).astype(int).to_numpy()),
+        "baseline_everyone_churns": _scores(y_te, np.ones_like(y_te)),
         "models": {},
     }
-    best_name, best_f1, fitted = None, -1.0, {}
+    best_name, best_auc, fitted = None, -1.0, {}
     for name, pipe in _candidates().items():
         pipe.fit(X_tr, y_tr)
         prob = pipe.predict_proba(X_te)[:, 1]
         s = _scores(y_te, (prob >= 0.5).astype(int), prob)
         metrics["models"][name] = s
         fitted[name] = pipe
-        if s["f1"] > best_f1:
-            best_name, best_f1 = name, s["f1"]
+        if s["roc_auc"] > best_auc:
+            best_name, best_auc = name, s["roc_auc"]
     metrics["selected_model"] = best_name
 
-    imp = permutation_importance(fitted[best_name], X_te, y_te, scoring="f1", n_repeats=5, random_state=RANDOM_STATE)
+    imp = permutation_importance(fitted[best_name], X_te, y_te, scoring="roc_auc", n_repeats=5, random_state=RANDOM_STATE)
     importance = sorted(
         ({"feature": f, "importance": round(float(m), 4)} for f, m in zip(FEATURES, imp.importances_mean)),
         key=lambda d: -d["importance"],

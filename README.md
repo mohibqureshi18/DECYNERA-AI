@@ -122,9 +122,28 @@ who bought before the cutoff is *churned* if they made no valid purchase in the 
 it. Features come only from orders up to the cutoff, so the model never sees the future.
 Scores then estimate the chance of no purchase in the next 90 days.
 
-**Metrics so far are on synthetic data.** On the generated sample the model reaches F1 of about
-0.8, only slightly above the recency-rule baseline, because the generator has simple behaviour.
-Re-run training on the real Kaggle data before quoting any numbers in the report.
+**Using the real Kaggle dataset.** No code changes are needed: sign in as owner or manager
+and upload `Pakistan Largest Ecommerce Dataset.csv` (86 MB) on the Data Upload page, then press
+*Train model* on the Customer Intelligence page. All 11 needed columns are recognised
+(`increment_id`, `created_at`, `Customer ID`, `grand_total`, `qty_ordered`, `category_name_1`,
+`status`, ...). Results on that file (19 Dec 2026):
+
+| | |
+|---|---|
+| Rows loaded | 584,253 of 584,524 (195 duplicates, 76 negative totals rejected), about 70 s |
+| Customers / orders | 115,326 customers, 408,753 orders, 1 Jul 2016 to 28 Aug 2018 |
+| Revenue (excluding cancelled and refunded) | Rs 1.22 billion from 206,947 orders; 49% of orders cancelled or refunded |
+| Churn label | 97% of the 76,752 customers who bought before 30 May 2018 did not buy again in the next 90 days |
+| Churn model | Logistic regression, ROC AUC 0.82, balanced accuracy 0.74 (random forest 0.80 / 0.68; recency rule 0.68; "everyone churns" 0.50) |
+| Strongest signals | Monetary, recency, average order value |
+
+Two things the real file taught us, both handled in code:
+1. `grand_total` is the **order** total repeated on every line of a multi-line order. The
+   pipeline detects this and splits it across the lines by item value; otherwise revenue
+   would be overstated by about 28%.
+2. Because 97% of customers churn, F1 on the churn class is misleading ("everyone churns"
+   scores 0.98). The model is therefore chosen by ROC AUC, and balanced accuracy and macro F1
+   are reported next to F1. Quote those in the report.
 
 ### Feature rules to confirm as a team
 1. Recency is counted from the day after the latest order in the tenant's data, not from today,

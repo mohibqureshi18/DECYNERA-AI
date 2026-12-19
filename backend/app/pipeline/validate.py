@@ -18,6 +18,40 @@ class MissingColumnsError(ValueError):
         super().__init__("Required columns are missing: " + ", ".join(missing))
 
 
+# If at least this share of multi-line orders repeat one grand_total on every line, the file
+# stores ORDER totals on each line (as the Kaggle dataset does) rather than line totals.
+ORDER_LEVEL_TOTAL_SHARE = 0.95
+
+
+def split_order_totals(df: pd.DataFrame) -> tuple[pd.DataFrame, int]:
+    """Turn an order total repeated on every line into line amounts that add up to it.
+
+    Each line gets a share of the order total in proportion to price x quantity (equal
+    shares when that is unknown or zero). Summing grand_total over rows then gives true
+    revenue instead of counting a 3-line order three times. Returns (frame, orders split).
+    """
+    inv = df["invoice_number"]
+    lines = inv.map(inv.value_counts()) if inv.notna().any() else pd.Series(1, index=df.index)
+    multi = df[inv.notna() & (lines > 1)]
+    if multi.empty:
+        return df, 0
+    same = multi.groupby("invoice_number")["grand_total"].nunique().eq(1)
+    if same.mean() < ORDER_LEVEL_TOTAL_SHARE:
+        return df, 0
+
+    df = df.copy()
+    target = df["invoice_number"].isin(same[same].index)
+    sub = df[target]
+    weight = (sub["price"] * sub["quantity"]).where(lambda w: w > 0)
+    weight_sum = weight.groupby(sub["invoice_number"]).transform("sum")
+    n = sub.groupby("invoice_number")["grand_total"].transform("size")
+    share = (weight / weight_sum).fillna(1 / n)
+    # Re-normalise so shares add up to exactly 1 per order.
+    share = share / share.groupby(sub["invoice_number"]).transform("sum")
+    df.loc[target, "grand_total"] = (sub["grand_total"] * share).round(2)
+    return df, int(same.sum())
+
+
 @dataclass
 class ValidationResult:
     clean: pd.DataFrame
@@ -76,7 +110,7 @@ def validate(df: pd.DataFrame, text: pd.DataFrame, mapping: dict[str, str], unma
     duplicate_rows = flag(dup_mask, "duplicate row")
 
     rejected = pd.Series([bool(r) for r in reasons], index=df.index)
-    clean = df[~rejected].copy()
+    clean, split_orders = split_order_totals(df[~rejected].copy())
     missing_customer = int(clean["customer_id"].isna().sum())
 
     sample = []
@@ -90,6 +124,11 @@ def validate(df: pd.DataFrame, text: pd.DataFrame, mapping: dict[str, str], unma
         warnings.append(f"{missing_customer} loaded rows have no customer ID and are left out of customer features.")
     if derived_totals:
         warnings.append(f"grand_total was calculated as price x quantity for {derived_totals} rows.")
+    if split_orders:
+        warnings.append(
+            f"This file repeats the order total on every line, so the total of {split_orders} multi-line "
+            "orders was split across their lines by item value (revenue is no longer counted twice)."
+        )
     if unmapped:
         warnings.append(f"{len(unmapped)} columns were not recognised and were ignored.")
 

@@ -94,6 +94,9 @@ function ModelPanel({ canTrain, onTrained }: { canTrain: boolean; onTrained: () 
     ? [
         ...Object.entries(m.metrics.models).map(([name, s]) => ({ name: MODEL_NAMES[name] ?? name, s, selected: name === m.algorithm })),
         { name: "Baseline: recency over 90 days", s: m.metrics.baseline_recency_rule, selected: false },
+        ...(m.metrics.baseline_everyone_churns
+          ? [{ name: "Baseline: everyone churns", s: m.metrics.baseline_everyone_churns, selected: false }]
+          : []),
       ]
     : [];
 
@@ -127,10 +130,12 @@ function ModelPanel({ canTrain, onTrained }: { canTrain: boolean; onTrained: () 
               <thead>
                 <tr className="text-left text-xs text-slate-500">
                   <th className="pb-2 font-medium">Model ({m.metrics.evaluation}, {fmtNum(m.metrics.test_customers)} customers)</th>
+                  <th className="pb-2 text-right font-medium">ROC AUC</th>
+                  <th className="pb-2 text-right font-medium" title="Average of recall on churned and on returning customers">Bal. acc.</th>
                   <th className="pb-2 text-right font-medium">Precision</th>
                   <th className="pb-2 text-right font-medium">Recall</th>
                   <th className="pb-2 text-right font-medium">F1</th>
-                  <th className="pb-2 text-right font-medium">ROC AUC</th>
+                  <th className="pb-2 text-right font-medium" title="F1 averaged over both classes">Macro F1</th>
                 </tr>
               </thead>
               <tbody>
@@ -139,10 +144,12 @@ function ModelPanel({ canTrain, onTrained }: { canTrain: boolean; onTrained: () 
                     <td className="py-2 text-slate-800">
                       {name} {selected && <span className="ml-1 rounded bg-brand-50 px-1.5 py-0.5 text-[11px] font-medium text-brand-600">in use</span>}
                     </td>
+                    <td className="py-2 text-right tabular-nums font-medium">{s.roc_auc?.toFixed(2) ?? "—"}</td>
+                    <td className="py-2 text-right tabular-nums">{s.balanced_accuracy?.toFixed(2) ?? "—"}</td>
                     <td className="py-2 text-right tabular-nums">{s.precision.toFixed(2)}</td>
                     <td className="py-2 text-right tabular-nums">{s.recall.toFixed(2)}</td>
-                    <td className="py-2 text-right tabular-nums font-medium">{s.f1.toFixed(2)}</td>
-                    <td className="py-2 text-right tabular-nums">{s.roc_auc?.toFixed(2) ?? "—"}</td>
+                    <td className="py-2 text-right tabular-nums">{s.f1.toFixed(2)}</td>
+                    <td className="py-2 text-right tabular-nums">{s.f1_macro?.toFixed(2) ?? "—"}</td>
                   </tr>
                 ))}
               </tbody>
@@ -150,10 +157,12 @@ function ModelPanel({ canTrain, onTrained }: { canTrain: boolean; onTrained: () 
             <p className="mt-3 text-xs text-slate-500">
               {m.target_definition} Cutoff date: {m.cutoff_date ? fmtDate(m.cutoff_date) : "—"}.
               {m.churn_rate !== null && ` ${fmtPct(m.churn_rate)} of training customers churned.`}
+              {m.metrics.selection_metric === "roc_auc" &&
+                " The model is chosen by ROC AUC, because when most customers churn, predicting that everyone churns already gets a high F1."}
             </p>
           </div>
           <div className="lg:col-span-2">
-            <h3 className="mb-2 text-xs font-medium text-slate-500">What drives the prediction (drop in F1 when shuffled)</h3>
+            <h3 className="mb-2 text-xs font-medium text-slate-500">What drives the prediction (drop in ROC AUC when shuffled)</h3>
             <ul className="space-y-1.5">
               {(m.feature_importance ?? []).slice(0, 6).map((f) => {
                 const max = Math.max(...(m.feature_importance ?? []).map((x) => x.importance), 0.0001);

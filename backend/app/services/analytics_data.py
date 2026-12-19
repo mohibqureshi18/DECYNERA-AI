@@ -43,16 +43,25 @@ def _version(db: Session, tenant_id: int) -> tuple:
     return (row[0], str(row[1]))
 
 
+_KEY_LOCKS: dict[tuple, Lock] = {}
+
+
 def _cached(key: tuple, build) -> pd.DataFrame:
+    # One lock per key: when the dashboard fires several requests at once, only the first
+    # loads the data and the others wait for it instead of loading it again.
     with _LOCK:
-        if key in _CACHE:
-            _CACHE.move_to_end(key)
-            return _CACHE[key]
-    df = build()
-    with _LOCK:
-        _CACHE[key] = df
-        while len(_CACHE) > _MAX:
-            _CACHE.popitem(last=False)
+        key_lock = _KEY_LOCKS.setdefault(key, Lock())
+    with key_lock:
+        with _LOCK:
+            if key in _CACHE:
+                _CACHE.move_to_end(key)
+                return _CACHE[key]
+        df = build()
+        with _LOCK:
+            _CACHE[key] = df
+            while len(_CACHE) > _MAX:
+                old_key, _ = _CACHE.popitem(last=False)
+                _KEY_LOCKS.pop(old_key, None)
     return df
 
 

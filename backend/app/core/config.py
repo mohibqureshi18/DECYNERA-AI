@@ -19,7 +19,7 @@ class Settings(BaseSettings):
     secret_key: str = "change-me"
     jwt_algorithm: str = "HS256"
     access_token_expire_minutes: int = 60 * 8
-    max_upload_mb: int = 50
+    max_upload_mb: int = 200  # the Kaggle file is ~86 MB
     # Files wait here until the worker processes them; trained models are saved here.
     upload_dir: str = "var/uploads"
     model_dir: str = "var/models"

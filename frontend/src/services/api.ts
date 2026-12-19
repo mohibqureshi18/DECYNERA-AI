@@ -159,8 +159,11 @@ export interface ModelScores {
   precision: number;
   recall: number;
   f1: number;
+  f1_macro?: number;
   accuracy: number;
+  balanced_accuracy?: number;
   roc_auc?: number;
+  pr_auc?: number;
 }
 
 export interface ChurnModel {
@@ -175,7 +178,10 @@ export interface ChurnModel {
     evaluation: string;
     train_customers: number;
     test_customers: number;
+    selection_metric?: string;
+    test_churn_rate?: number;
     baseline_recency_rule: ModelScores;
+    baseline_everyone_churns?: ModelScores;
     models: Record<string, ModelScores>;
     selected_model: string;
   };

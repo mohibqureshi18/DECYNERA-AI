@@ -38,6 +38,14 @@ function foldCategories(rows: { category: string; revenue: number; orders: numbe
   ];
 }
 
+/** Keep the top rows and fold the rest into one "Other" bar so labels stay readable. */
+function topN<T extends { orders: number }>(rows: T[], n: number, label: (r: T) => string) {
+  const mapped = rows.map((r) => ({ label: label(r), orders: r.orders }));
+  if (mapped.length <= n) return mapped;
+  const tail = mapped.slice(n - 1);
+  return [...mapped.slice(0, n - 1), { label: `Other (${tail.length})`, orders: tail.reduce((a, r) => a + r.orders, 0) }];
+}
+
 export default function DashboardPage() {
   const [period, setPeriod] = useState<PeriodName>("90d");
   const kpis = useApi(() => api.kpis(period), [period]);
@@ -55,7 +63,7 @@ export default function DashboardPage() {
 
   const k = kpis.data;
   const s = sales.data;
-  const prevLabel = k ? `vs prior ${k.period.days} days` : undefined;
+  const prevLabel = k?.previous ? `vs prior ${k.period.days} days` : k ? "No earlier period to compare" : undefined;
   const categories = s ? foldCategories(s.by_category) : [];
 
   return (
@@ -152,13 +160,13 @@ export default function DashboardPage() {
       <div className="mt-4 grid grid-cols-1 gap-4 xl:grid-cols-2">
         <ChartCard title="Orders by status" subtitle="All orders in the period, including cancelled">
           {s && (
-            <HBarChart data={s.by_order_status.map((r) => ({ ...r, label: titleCase(r.order_status) }))}
+            <HBarChart data={topN(s.by_order_status, 8, (r) => titleCase(r.order_status))}
               labelKey="label" valueKey="orders" formatValue={fmtNum} />
           )}
         </ChartCard>
         <ChartCard title="Orders by payment method" subtitle="Completed orders">
           {s && (
-            <HBarChart data={s.by_payment_method.slice(0, 8).map((r) => ({ ...r, label: titleCase(r.payment_method) }))}
+            <HBarChart data={topN(s.by_payment_method, 8, (r) => titleCase(r.payment_method))}
               labelKey="label" valueKey="orders" formatValue={fmtNum} />
           )}
         </ChartCard>

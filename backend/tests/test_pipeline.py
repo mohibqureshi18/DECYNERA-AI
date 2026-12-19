@@ -70,3 +70,28 @@ def test_trend_and_categories() -> None:
     assert trend["orders"].tolist() == [2]
     cats = category_breakdown(_records()).set_index("category")
     assert cats.loc["X", "revenue"] == 125.0
+
+
+def test_order_level_totals_are_split_across_lines() -> None:
+    from app.pipeline.validate import split_order_totals
+
+    df = pd.DataFrame({
+        "invoice_number": ["A", "A", "A", "B", "C", "C"],
+        "price": [100.0, 300.0, None, 50.0, 0.0, 0.0],
+        "quantity": [1, 1, 1, 1, 1, 1],
+        "grand_total": [500.0, 500.0, 500.0, 50.0, 90.0, 90.0],
+    })
+    out, n = split_order_totals(df)
+    assert n == 2
+    assert out.groupby("invoice_number")["grand_total"].sum().to_dict() == {"A": 500.0, "B": 50.0, "C": 90.0}
+    assert out["grand_total"].tolist()[3:] == [50.0, 45.0, 45.0]
+    assert out["grand_total"][1] > out["grand_total"][0]  # bigger item gets a bigger share
+
+
+def test_line_level_totals_are_left_alone() -> None:
+    from app.pipeline.validate import split_order_totals
+
+    df = pd.DataFrame({"invoice_number": ["A", "A", "B", "B"], "price": [1.0, 2.0, 3.0, 4.0],
+                       "quantity": [1, 1, 1, 1], "grand_total": [1.0, 2.0, 3.0, 4.0]})
+    out, n = split_order_totals(df)
+    assert n == 0 and out["grand_total"].tolist() == [1.0, 2.0, 3.0, 4.0]

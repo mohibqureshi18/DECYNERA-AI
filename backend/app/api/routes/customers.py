@@ -111,7 +111,7 @@ def train_churn(
     db: Session = Depends(get_db),
 ) -> ChurnModelOut:
     """Train and evaluate the churn model on this tenant's data, then score every customer.
-    Takes a few seconds for ~100k customers."""
+    About 30 seconds for the full Kaggle dataset (115k customers)."""
     try:
         run = train_churn_model(db, principal.tenant_id, principal.user_id)
     except churn.InsufficientDataError as exc:

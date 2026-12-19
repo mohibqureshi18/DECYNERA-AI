@@ -125,8 +125,10 @@ def test_churn_training_scoring_and_alerts(client, tenants) -> None:
     m = res.json()
     assert m["version"] == 1 and m["algorithm"] in m["metrics"]["models"]
     for scores in m["metrics"]["models"].values():
-        assert {"precision", "recall", "f1", "roc_auc"} <= set(scores)
-    assert "baseline_recency_rule" in m["metrics"]
+        assert {"precision", "recall", "f1", "roc_auc", "pr_auc", "balanced_accuracy", "f1_macro"} <= set(scores)
+    assert {"baseline_recency_rule", "baseline_everyone_churns"} <= set(m["metrics"])
+    best = max(m["metrics"]["models"], key=lambda k: m["metrics"]["models"][k]["roc_auc"])
+    assert m["algorithm"] == best  # selected by ROC AUC
     assert len(m["feature_importance"]) == 8
 
     page = client.get("/api/customers?min_churn_score=0&sort=-churn_score&page_size=5", headers=member).json()

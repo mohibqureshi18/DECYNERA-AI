@@ -52,7 +52,8 @@ STATUS_CANONICAL = {
     "received": "received",
     "cod": "cod",
 }
-CANCELLED_STATUSES = {"cancelled", "refunded", "order_refunded"}
+# Orders that did not turn into revenue. "fraud" appears in the Kaggle data.
+CANCELLED_STATUSES = {"cancelled", "refunded", "order_refunded", "fraud"}
 
 
 def normalize_header(name: object) -> str:
