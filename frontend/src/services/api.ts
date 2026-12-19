@@ -42,6 +42,21 @@ export interface UploadReport {
   warnings?: string[];
   date_range?: { from: string; to: string };
   missing_required_columns?: string[];
+  duplicate_of?: { upload_id: string; filename: string; created_at: string };
+}
+
+/** The upload an analysis is based on; null in a response means all datasets combined. */
+export interface DatasetRef {
+  upload_id: string;
+  filename: string;
+  rows_loaded: number;
+  created_at: string;
+}
+
+export interface DeleteResult {
+  upload_id: string;
+  rows_deleted: number;
+  customers_remaining: number;
 }
 
 export interface Upload {
@@ -90,6 +105,7 @@ export interface Insight {
 
 export interface KpiResponse {
   is_simulated: boolean;
+  dataset: DatasetRef | null;
   currency: string;
   period: Period;
   kpis: KpiValues;
@@ -100,6 +116,7 @@ export interface KpiResponse {
 
 export interface SalesResponse {
   is_simulated: boolean;
+  dataset: DatasetRef | null;
   currency: string;
   period: Period;
   granularity: "day" | "week" | "month";
@@ -141,6 +158,7 @@ export interface Segment {
 
 export interface RfmSummary {
   is_simulated: boolean;
+  dataset: DatasetRef | null;
   snapshot_date: string | null;
   customers: number;
   averages: { recency: number; frequency: number; monetary: number } | null;
@@ -188,6 +206,7 @@ export interface ChurnModel {
   feature_importance: { feature: string; importance: number }[] | null;
   created_at: string;
   target_definition: string;
+  trained_on: { scope: "all" | "upload"; upload_id: string | null; filename: string | null; deleted: boolean };
 }
 
 export interface CustomerQuery {
@@ -197,6 +216,7 @@ export interface CustomerQuery {
   min_churn_score?: number;
   search?: string;
   sort?: string;
+  upload_id?: string;
 }
 
 export class ApiError extends Error {
@@ -236,6 +256,9 @@ export async function request<T>(path: string, init: RequestInit = {}): Promise<
   return body as T;
 }
 
+/** Query-string part for a dataset scope; nothing for "all datasets". */
+const ds = (dataset?: string) => (dataset ? `&upload_id=${encodeURIComponent(dataset)}` : "");
+
 export const api = {
   health: () => request<HealthResponse>("/health"),
   login: (email: string, password: string) =>
@@ -248,16 +271,18 @@ export const api = {
   },
   listUploads: (page = 1, pageSize = 10) => request<Page<Upload>>(`/data/uploads?page=${page}&page_size=${pageSize}`),
   getUpload: (id: string) => request<Upload>(`/data/uploads/${id}`),
-  kpis: (period: PeriodName) => request<KpiResponse>(`/dashboard/kpis?period=${period}`),
-  sales: (period: PeriodName, granularity: "day" | "week" | "month") =>
-    request<SalesResponse>(`/dashboard/sales?period=${period}&granularity=${granularity}`),
-  rfm: () => request<RfmSummary>("/customers/rfm"),
+  deleteUpload: (id: string) => request<DeleteResult>(`/data/uploads/${id}`, { method: "DELETE" }),
+  kpis: (period: PeriodName, dataset?: string) =>
+    request<KpiResponse>(`/dashboard/kpis?period=${period}${ds(dataset)}`),
+  sales: (period: PeriodName, granularity: "day" | "week" | "month", dataset?: string) =>
+    request<SalesResponse>(`/dashboard/sales?period=${period}&granularity=${granularity}${ds(dataset)}`),
+  rfm: (dataset?: string) => request<RfmSummary>(`/customers/rfm?${ds(dataset)}`),
   customers: (q: CustomerQuery) => {
     const params = new URLSearchParams();
     Object.entries(q).forEach(([k, v]) => v !== undefined && v !== "" && params.set(k, String(v)));
-    return request<Page<Customer> & { is_simulated: boolean }>(`/customers?${params}`);
+    return request<Page<Customer> & { is_simulated: boolean; dataset: DatasetRef | null }>(`/customers?${params}`);
   },
   churnModel: () => request<ChurnModel>("/customers/churn/model"),
-  trainChurn: () => request<ChurnModel>("/customers/churn/train", { method: "POST" }),
+  trainChurn: (dataset?: string) => request<ChurnModel>(`/customers/churn/train?${ds(dataset)}`, { method: "POST" }),
 };
 

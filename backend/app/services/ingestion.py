@@ -1,16 +1,17 @@
 """Layer 2 for one upload: store file -> (worker) extract -> standardize -> validate -> load
 -> customer features -> RFM segments -> churn scores."""
 
+import hashlib
 import logging
 import uuid
 from pathlib import Path, PurePath
 
 import pandas as pd
-from sqlalchemy import delete, insert, select
+from sqlalchemy import delete, func, insert, select, update
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
-from app.models import BusinessRecord, Customer, DataUpload
+from app.models import BusinessRecord, Customer, DataUpload, ModelRun
 from app.models.enums import UploadStatus
 from app.pipeline.extract import ExtractionError, extract
 from app.pipeline.features import customer_features
@@ -32,6 +33,7 @@ def create_upload(
         filename=filename[:255],
         file_type=PurePath(filename).suffix.lower().lstrip(".")[:16] or "unknown",
         status=UploadStatus.processing,
+        file_sha256=hashlib.sha256(content).hexdigest(),
     )
     db.add(upload)
     path = _upload_path(upload.upload_id)
@@ -94,12 +96,38 @@ def process_file(db: Session, upload: DataUpload, content: bytes) -> DataUpload:
     upload.rows_loaded = result.report["rows_loaded"]
     upload.rows_rejected = result.report["rows_rejected"]
     upload.customers_updated = int(result.clean["customer_id"].nunique())  # customers in this file
-    upload.report = result.report
+    upload.report = _with_duplicate_warning(db, upload, result.report)
     upload.status = UploadStatus.completed
     db.commit()
     db.refresh(upload)
     log.info("Upload %s: %s loaded, %s rejected", upload.upload_id, upload.rows_loaded, upload.rows_rejected)
     return upload
+
+
+def _with_duplicate_warning(db: Session, upload: DataUpload, report: dict) -> dict:
+    """Warn when the tenant already has a completed upload of the exact same file, because
+    "All datasets" would then count those orders twice."""
+    if not upload.file_sha256:
+        return report
+    same = db.scalars(
+        select(DataUpload).where(
+            DataUpload.tenant_id == upload.tenant_id,
+            DataUpload.file_sha256 == upload.file_sha256,
+            DataUpload.status == UploadStatus.completed,
+            DataUpload.upload_id != upload.upload_id,
+        ).order_by(DataUpload.created_at)
+    ).first()
+    if same is None:
+        return report
+    report = dict(report)
+    report["duplicate_of"] = {"upload_id": str(same.upload_id), "filename": same.filename,
+                              "created_at": same.created_at.isoformat()}
+    report["warnings"] = [
+        *report.get("warnings", []),
+        f"This is the same file as '{same.filename}' uploaded on {same.created_at:%d %b %Y %H:%M}. "
+        "'All datasets' counts these orders twice; delete one of the two uploads.",
+    ]
+    return report
 
 
 def _fail(db: Session, upload: DataUpload, message: str, report: dict | None = None) -> DataUpload:
@@ -135,7 +163,8 @@ def _load_records(db: Session, tenant_id: int, upload_id: uuid.UUID, clean: pd.D
         db.execute(insert(BusinessRecord), rows[i : i + CHUNK])
 
 
-def load_tenant_records(db: Session, tenant_id: int) -> pd.DataFrame:
+def load_tenant_records(db: Session, tenant_id: int, upload_id: uuid.UUID | None = None) -> pd.DataFrame:
+    """All of the tenant's order rows, or only those of one upload (dataset)."""
     cols = [
         BusinessRecord.customer_id,
         BusinessRecord.invoice_number,
@@ -148,7 +177,10 @@ def load_tenant_records(db: Session, tenant_id: int) -> pd.DataFrame:
         BusinessRecord.payment_method,
     ]
     # read_sql is ~3x faster than building rows through the ORM (1.3 s for 584k rows).
-    df = pd.read_sql(select(*cols).where(BusinessRecord.tenant_id == tenant_id), db.connection())
+    q = select(*cols).where(BusinessRecord.tenant_id == tenant_id)
+    if upload_id is not None:
+        q = q.where(BusinessRecord.upload_id == upload_id)
+    df = pd.read_sql(q, db.connection())
     if not df.empty:
         df["grand_total"] = pd.to_numeric(df["grand_total"]).astype(float)
         df["quantity"] = pd.to_numeric(df["quantity"])
@@ -158,7 +190,9 @@ def load_tenant_records(db: Session, tenant_id: int) -> pd.DataFrame:
 def refresh_customer_features(db: Session, tenant_id: int) -> int:
     """Recompute features for all of the tenant's customers. Keeps churn_score and segment."""
     records = load_tenant_records(db, tenant_id)
-    if records.empty:
+    if records.empty:  # e.g. the last dataset was deleted
+        db.execute(delete(Customer).where(Customer.tenant_id == tenant_id))
+        db.flush()
         return 0
     feats = customer_features(records)
     existing = {
@@ -181,3 +215,25 @@ def refresh_customer_features(db: Session, tenant_id: int) -> int:
         db.execute(delete(Customer).where(Customer.tenant_id == tenant_id, Customer.customer_id.in_(stale)))
     db.flush()
     return len(feats)
+
+
+def delete_upload(db: Session, upload: DataUpload) -> dict:
+    """Delete one upload and every order row it loaded, then recalculate the tenant's
+    customers (features, RFM segments, churn scores) from the datasets that remain.
+    Churn models trained on it are kept; they still show the file name."""
+    from app.services.customer_intelligence import refresh_segments, score_churn
+
+    tenant_id, upload_id = upload.tenant_id, upload.upload_id
+    rows = db.scalar(select(func.count()).select_from(BusinessRecord).where(
+        BusinessRecord.tenant_id == tenant_id, BusinessRecord.upload_id == upload_id)) or 0
+    db.execute(delete(BusinessRecord).where(BusinessRecord.tenant_id == tenant_id, BusinessRecord.upload_id == upload_id))
+    db.execute(update(ModelRun).where(ModelRun.upload_id == upload_id).values(upload_id=None))
+    db.delete(upload)
+    db.flush()
+    customers = refresh_customer_features(db, tenant_id)
+    refresh_segments(db, tenant_id)
+    score_churn(db, tenant_id)
+    db.commit()
+    _upload_path(upload_id).unlink(missing_ok=True)
+    log.info("Deleted upload %s: %s rows, %s customers remain", upload_id, rows, customers)
+    return {"upload_id": upload_id, "rows_deleted": rows, "customers_remaining": customers}

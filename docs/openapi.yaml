@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: DECYNERA AI API
-  version: 0.3.0-draft
+  version: 0.3.2-draft
   summary: Decision Intelligence as a Service
   description: |
     Shared API contract for the DECYNERA AI MVP (Week 1 draft for team review).
@@ -223,6 +223,37 @@ paths:
               schema: { $ref: "#/components/schemas/UploadResult" }
         "404": { $ref: "#/components/responses/NotFound" }
 
+    delete:
+      tags: [data]
+      summary: Delete an upload and all order rows it loaded (owner, manager)
+      x-status: implemented
+      description: |
+        Customers, RFM segments and churn scores are then recalculated from the remaining
+        datasets. Cannot be undone. Churn models trained on this upload are kept and still
+        report its file name (`trained_on.deleted: true`). Returns 409 `upload_processing`
+        while the upload is processing, unless it has been processing for over 15 minutes
+        (no worker was running).
+      parameters:
+        - name: upload_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Deleted
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [upload_id, rows_deleted, customers_remaining]
+                properties:
+                  upload_id: { type: string, format: uuid }
+                  rows_deleted: { type: integer }
+                  customers_remaining: { type: integer }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
   /api/dashboard/kpis:
     get:
       tags: [dashboard]
@@ -238,6 +269,7 @@ paths:
         - $ref: "#/components/parameters/PeriodName"
         - $ref: "#/components/parameters/DateFrom"
         - $ref: "#/components/parameters/DateTo"
+        - $ref: "#/components/parameters/UploadId"
       responses:
         "200":
           description: KPI values for the period
@@ -263,6 +295,7 @@ paths:
           in: query
           description: Weeks start on Monday. Daily is limited to one year.
           schema: { type: string, enum: [day, week, month], default: month }
+        - $ref: "#/components/parameters/UploadId"
       responses:
         "200":
           description: Sales series and breakdowns
@@ -298,6 +331,7 @@ paths:
             type: string
             enum: [churn_score, -churn_score, monetary, -monetary, recency, -recency, frequency, -frequency]
             default: -churn_score
+        - $ref: "#/components/parameters/UploadId"
       responses:
         "200":
           description: A page of customers
@@ -312,6 +346,9 @@ paths:
       tags: [customers]
       summary: RFM averages, segment distribution and churn-risk distribution
       x-status: implemented
+      description: For one dataset, customers are computed from that upload's orders only, with recency measured from its latest order, and scored with the active churn model.
+      parameters:
+        - $ref: "#/components/parameters/UploadId"
       responses:
         "200":
           description: RFM analysis for the tenant
@@ -331,6 +368,7 @@ paths:
           in: path
           required: true
           schema: { type: string }
+        - $ref: "#/components/parameters/UploadId"
       responses:
         "200":
           description: The customer
@@ -363,6 +401,14 @@ paths:
         random forest are compared with a recency rule baseline on a stratified 25% hold-out;
         the best F1 is refitted on all data and saved as a new version. Returns 422
         `insufficient_data` with fewer than 100 labelled customers or 10 per class.
+        With `upload_id` the model is trained on that dataset only. The newest model is the
+        active one and scores customers in every dataset view.
+      parameters:
+        - name: upload_id
+          in: query
+          required: false
+          description: Train on one completed upload. Leave out to train on all datasets combined.
+          schema: { type: string, format: uuid }
       responses:
         "201":
           description: New model version
@@ -529,6 +575,12 @@ components:
       name: X-API-Key
 
   parameters:
+    UploadId:
+      name: upload_id
+      in: query
+      required: false
+      description: Base the analysis on one completed upload (dataset). Leave out for all datasets combined. Unknown, failed or another tenant's upload gives 404 `dataset_not_found`.
+      schema: { type: string, format: uuid }
     Page:
       name: page
       in: query
@@ -589,6 +641,14 @@ components:
           schema: { $ref: "#/components/schemas/Error" }
 
   schemas:
+    DatasetRef:
+      type: object
+      required: [upload_id, filename, rows_loaded, created_at]
+      properties:
+        upload_id: { type: string, format: uuid }
+        filename: { type: string }
+        rows_loaded: { type: integer }
+        created_at: { type: string, format: date-time }
     Error:
       type: object
       required: [error]
@@ -782,6 +842,10 @@ components:
       type: object
       required: [is_simulated, currency, period, kpis, previous, change_pct, insights]
       properties:
+        dataset:
+          description: The dataset the numbers come from; null for all datasets combined.
+          nullable: true
+          allOf: [{ $ref: "#/components/schemas/DatasetRef" }]
         is_simulated: { type: boolean }
         currency: { type: string, default: PKR }
         period: { $ref: "#/components/schemas/Period" }
@@ -816,6 +880,10 @@ components:
       type: object
       required: [is_simulated, period, granularity, series, by_category, by_payment_method, by_order_status]
       properties:
+        dataset:
+          description: The dataset the numbers come from; null for all datasets combined.
+          nullable: true
+          allOf: [{ $ref: "#/components/schemas/DatasetRef" }]
         is_simulated: { type: boolean }
         currency: { type: string, default: PKR }
         period: { $ref: "#/components/schemas/Period" }
@@ -888,6 +956,10 @@ components:
       type: object
       required: [is_simulated, items, meta]
       properties:
+        dataset:
+          description: The dataset the numbers come from; null for all datasets combined.
+          nullable: true
+          allOf: [{ $ref: "#/components/schemas/DatasetRef" }]
         is_simulated: { type: boolean }
         items:
           type: array
@@ -898,6 +970,10 @@ components:
       type: object
       required: [is_simulated, customers, segments]
       properties:
+        dataset:
+          description: The dataset the numbers come from; null for all datasets combined.
+          nullable: true
+          allOf: [{ $ref: "#/components/schemas/DatasetRef" }]
         is_simulated: { type: boolean }
         snapshot_date: { type: [string, "null"], format: date }
         customers: { type: integer }
@@ -951,6 +1027,14 @@ components:
       type: object
       required: [model_run_id, version, algorithm, n_customers, metrics, created_at, target_definition]
       properties:
+        trained_on:
+          type: object
+          required: [scope]
+          properties:
+            scope: { type: string, enum: [all, upload] }
+            upload_id: { type: string, format: uuid, nullable: true }
+            filename: { type: string, nullable: true }
+            deleted: { type: boolean, description: The upload was deleted after training }
         model_run_id: { type: integer }
         version: { type: integer }
         algorithm: { type: string, enum: [logistic_regression, random_forest] }

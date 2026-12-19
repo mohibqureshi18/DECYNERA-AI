@@ -11,7 +11,7 @@ class Settings(BaseSettings):
     app_name: str = "DECYNERA AI"
     environment: str = "development"
     api_prefix: str = "/api"
-    version: str = "0.3.0"
+    version: str = "0.3.2"
 
     database_url: str = "postgresql+psycopg://decynera:decynera@localhost:5432/decynera"
     redis_url: str = "redis://localhost:6379/0"

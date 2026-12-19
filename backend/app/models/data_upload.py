@@ -25,3 +25,5 @@ class DataUpload(TenantScopedMixin, TimestampMixin, Base):
     customers_updated: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     report: Mapped[dict | None] = mapped_column(JSON)
     error_message: Mapped[str | None] = mapped_column(String(1000))
+    # SHA-256 of the file, to warn when the same file is uploaded twice.
+    file_sha256: Mapped[str | None] = mapped_column(String(64), index=True)

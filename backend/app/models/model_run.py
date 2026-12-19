@@ -1,6 +1,7 @@
+import uuid
 from datetime import date
 
-from sqlalchemy import JSON, Boolean, Date, Float, Integer, String
+from sqlalchemy import JSON, Boolean, Date, Float, ForeignKey, Integer, String, Uuid
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database.base import Base, TenantScopedMixin, TimestampMixin
@@ -24,4 +25,10 @@ class ModelRun(TenantScopedMixin, TimestampMixin, Base):
     feature_importance: Mapped[list | None] = mapped_column(JSON)
     artifact_path: Mapped[str] = mapped_column(String(500), nullable=False)
     trained_by: Mapped[int | None] = mapped_column(Integer)
+    # Dataset the model was trained on: one upload, or None for all datasets combined.
+    # dataset_name keeps the file name after the upload is deleted.
+    upload_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("data_uploads.upload_id", ondelete="SET NULL")
+    )
+    dataset_name: Mapped[str | None] = mapped_column(String(255))
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)

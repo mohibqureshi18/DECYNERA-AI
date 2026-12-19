@@ -44,3 +44,9 @@ class PageMeta(BaseModel):
 class UploadPage(BaseModel):
     items: list[UploadSummary]
     meta: PageMeta
+
+
+class DeleteResult(BaseModel):
+    upload_id: uuid.UUID
+    rows_deleted: int
+    customers_remaining: int

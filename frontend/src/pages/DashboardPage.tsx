@@ -10,7 +10,9 @@ import EmptyData from "../components/EmptyData";
 import HBarChart from "../components/HBarChart";
 import { TooltipBox } from "../components/ChartTooltip";
 import { axisProps, chart } from "../components/chartTheme";
+import DatasetNote from "../components/DatasetNote";
 import { useApi } from "../hooks/useApi";
+import { useDataset } from "../hooks/useDataset";
 import { api, type PeriodName } from "../services/api";
 import { fmtDate, fmtNum, fmtPct, fmtPKR, fmtPKRFull, titleCase } from "../services/format";
 
@@ -48,9 +50,11 @@ function topN<T extends { orders: number }>(rows: T[], n: number, label: (r: T) 
 
 export default function DashboardPage() {
   const [period, setPeriod] = useState<PeriodName>("90d");
-  const kpis = useApi(() => api.kpis(period), [period]);
+  const { selected } = useDataset();
+  const dataset = selected ?? undefined;
+  const kpis = useApi(() => api.kpis(period, dataset), [period, dataset]);
   const granularity = period === "30d" || period === "90d" ? "week" : "month";
-  const sales = useApi(() => api.sales(period, granularity), [period, granularity]);
+  const sales = useApi(() => api.sales(period, granularity, dataset), [period, granularity, dataset]);
 
   if (kpis.error?.code === "no_data") {
     return (
@@ -80,6 +84,7 @@ export default function DashboardPage() {
         />
         <Segmented label="Time period" value={period} options={PERIODS} onChange={setPeriod} />
       </div>
+      <DatasetNote />
 
       {kpis.error && <Notice kind="critical">{kpis.error.message}</Notice>}
       {k?.is_simulated && (

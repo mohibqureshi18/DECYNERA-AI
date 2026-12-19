@@ -1,7 +1,17 @@
-from datetime import date
+import uuid
+from datetime import date, datetime
 from typing import Literal
 
 from pydantic import BaseModel
+
+
+class DatasetRef(BaseModel):
+    """The upload an analysis is based on. null in a response means all datasets combined."""
+
+    upload_id: uuid.UUID
+    filename: str
+    rows_loaded: int
+    created_at: datetime
 
 
 class Period(BaseModel):
@@ -36,6 +46,7 @@ class Insight(BaseModel):
 
 class KpiResponse(BaseModel):
     is_simulated: bool
+    dataset: DatasetRef | None = None
     currency: str = "PKR"
     period: Period
     kpis: KpiValues
@@ -71,6 +82,7 @@ class StatusRow(BaseModel):
 
 class SalesResponse(BaseModel):
     is_simulated: bool
+    dataset: DatasetRef | None = None
     currency: str = "PKR"
     period: Period
     granularity: Literal["day", "week", "month"]
@@ -109,6 +121,7 @@ class PageMeta(BaseModel):
 
 class CustomerPage(BaseModel):
     is_simulated: bool
+    dataset: DatasetRef | None = None
     items: list[CustomerOut]
     meta: PageMeta
 
@@ -142,12 +155,23 @@ class RfmAverages(BaseModel):
 
 class RfmSummary(BaseModel):
     is_simulated: bool
+    dataset: DatasetRef | None = None
     snapshot_date: date | None
     customers: int
     averages: RfmAverages | None
     segments: list[SegmentRow]
     churn: ChurnSummary | None
     churn_model_version: int | None = None
+
+
+class TrainedOn(BaseModel):
+    """scope "all": all datasets combined at training time. scope "upload": one dataset;
+    deleted=true when that upload has since been deleted (filename is kept)."""
+
+    scope: Literal["all", "upload"]
+    upload_id: uuid.UUID | None = None
+    filename: str | None = None
+    deleted: bool = False
 
 
 class ChurnModelOut(BaseModel):
@@ -162,3 +186,4 @@ class ChurnModelOut(BaseModel):
     feature_importance: list | None
     created_at: str
     target_definition: str
+    trained_on: TrainedOn

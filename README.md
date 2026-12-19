@@ -116,6 +116,16 @@ Performance: about 10 seconds per 100k rows, processed synchronously. The real d
 | Frontend | Dashboard with period selector, KPI cards with change, risk notices and four Recharts charts. Customer Intelligence page with segment chart, churn-risk histogram, churn alerts, model card with metrics and a Train/Retrain button, and a searchable customer table |
 | Tests | 34 tests, passing on SQLite and PostgreSQL |
 
+**Datasets (v0.3.2).** Every completed upload is a dataset. The *Dataset* menu in the top bar
+chooses what Business Intelligence and Customer Intelligence are based on: one upload, or all
+uploads combined (orders are added together, so overlapping files count twice; uploading the
+exact same file twice shows a warning). Each page says which dataset it uses. In the API, pass
+`upload_id` to `/api/dashboard/*`, `/api/customers*` and `POST /api/customers/churn/train`; leave
+it out for all datasets. *Data Upload → Your datasets* has **Analyze** (switch to that dataset)
+and **Delete** (owner or manager): `DELETE /api/data/uploads/{id}` removes the upload and its
+order rows and recalculates customers, segments and churn scores from what remains (about 15 s
+for 100k rows). Run `alembic upgrade head` after pulling: one new migration.
+
 **Churn label (confirm with your supervisor).** There is no churn column in the data, so the
 label is built from behaviour: take a cutoff date 90 days before the latest order; a customer
 who bought before the cutoff is *churned* if they made no valid purchase in the 90 days after

@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from app.core.config import get_settings
 from app.intelligence import churn
 from app.intelligence.customers import score_rfm
-from app.models import Customer, ModelRun
+from app.models import Customer, DataUpload, ModelRun
 from app.services.ingestion import load_tenant_records
 
 log = logging.getLogger(__name__)
@@ -57,6 +57,20 @@ def active_model(db: Session, tenant_id: int, model_type: str = "churn") -> Mode
     )
 
 
+_PIPELINES: dict[int, object] = {}
+
+
+def loaded_model(db: Session, tenant_id: int):
+    """(active ModelRun, fitted pipeline), or None when no usable model exists."""
+    run = active_model(db, tenant_id)
+    if run is None or not Path(run.artifact_path).exists():
+        return None
+    if run.model_run_id not in _PIPELINES:
+        _PIPELINES.clear()  # keep only the latest model in memory
+        _PIPELINES[run.model_run_id] = joblib.load(run.artifact_path)
+    return run, _PIPELINES[run.model_run_id]
+
+
 def score_churn(db: Session, tenant_id: int) -> int:
     run = active_model(db, tenant_id)
     if run is None or not Path(run.artifact_path).exists():
@@ -70,8 +84,10 @@ def score_churn(db: Session, tenant_id: int) -> int:
     return len(df)
 
 
-def train_churn_model(db: Session, tenant_id: int, user_id: int | None) -> ModelRun:
-    records = load_tenant_records(db, tenant_id)
+def train_churn_model(db: Session, tenant_id: int, user_id: int | None, dataset: DataUpload | None = None) -> ModelRun:
+    """Train on one dataset (upload) or, when dataset is None, on all datasets combined.
+    The new model becomes the tenant's active model and scores every customer."""
+    records = load_tenant_records(db, tenant_id, dataset.upload_id if dataset else None)
     if records.empty:
         raise churn.InsufficientDataError("Upload order data before training the churn model.")
     result = churn.train(records)
@@ -96,6 +112,8 @@ def train_churn_model(db: Session, tenant_id: int, user_id: int | None) -> Model
         feature_importance=result.feature_importance,
         artifact_path=str(path),
         trained_by=user_id,
+        upload_id=dataset.upload_id if dataset else None,
+        dataset_name=dataset.filename if dataset else None,
         is_active=True,
     )
     db.add(run)

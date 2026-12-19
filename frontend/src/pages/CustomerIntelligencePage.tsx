@@ -9,7 +9,9 @@ import EmptyData from "../components/EmptyData";
 import HBarChart from "../components/HBarChart";
 import { TooltipBox } from "../components/ChartTooltip";
 import { axisProps, chart } from "../components/chartTheme";
+import DatasetNote from "../components/DatasetNote";
 import { useApi } from "../hooks/useApi";
+import { useDataset } from "../hooks/useDataset";
 import { useAuth } from "../hooks/useAuth";
 import { api, ApiError, type ChurnModel, type Customer } from "../services/api";
 import { fmtDate, fmtNum, fmtPct, fmtPKR, fmtPKRFull, titleCase } from "../services/format";
@@ -70,7 +72,15 @@ const MODEL_NAMES: Record<string, string> = {
   random_forest: "Random forest",
 };
 
-function ModelPanel({ canTrain, onTrained }: { canTrain: boolean; onTrained: () => void }) {
+function trainedOnText(m: ChurnModel) {
+  const t = m.trained_on;
+  if (t.scope === "all") return "all datasets combined";
+  return t.deleted ? `${t.filename} (since deleted)` : `${t.filename}`;
+}
+
+function ModelPanel({ canTrain, onTrained, dataset, datasetName }: {
+  canTrain: boolean; onTrained: () => void; dataset?: string; datasetName: string;
+}) {
   const model = useApi(() => api.churnModel(), []);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -81,7 +91,7 @@ function ModelPanel({ canTrain, onTrained }: { canTrain: boolean; onTrained: () 
     setBusy(true);
     setError(null);
     try {
-      setFresh(await api.trainChurn());
+      setFresh(await api.trainChurn(dataset));
       onTrained();
     } catch (e) {
       setError(e instanceof ApiError ? e.message : "Training failed");
@@ -109,8 +119,11 @@ function ModelPanel({ canTrain, onTrained }: { canTrain: boolean; onTrained: () 
             <h2 className="text-sm font-semibold text-slate-800">Churn model</h2>
             <p className="text-xs text-slate-500">
               {m
-                ? `Version ${m.version} · ${MODEL_NAMES[m.algorithm] ?? m.algorithm} · trained ${new Date(m.created_at).toLocaleString()} on ${fmtNum(m.n_customers)} customers`
+                ? `Version ${m.version} · ${MODEL_NAMES[m.algorithm] ?? m.algorithm} · trained ${new Date(m.created_at).toLocaleString()} on ${fmtNum(m.n_customers)} customers from ${trainedOnText(m)}`
                 : "Not trained yet. Training uses your uploaded orders and takes a few seconds."}
+            </p>
+            <p className="text-xs text-slate-400">
+              The latest model scores customers in every dataset view. {canTrain && `Training now uses ${datasetName}.`}
             </p>
           </div>
         </div>
@@ -118,7 +131,7 @@ function ModelPanel({ canTrain, onTrained }: { canTrain: boolean; onTrained: () 
           <button onClick={train} disabled={busy}
             className="inline-flex items-center gap-2 rounded-md bg-brand-500 px-3 py-1.5 text-sm font-medium text-white hover:bg-brand-600 disabled:opacity-60">
             {busy && <Loader2 size={14} className="animate-spin" aria-hidden />}
-            {busy ? "Training…" : m ? "Retrain" : "Train model"}
+            {busy ? "Training…" : m ? "Retrain on this dataset" : "Train model"}
           </button>
         )}
       </div>
@@ -188,8 +201,11 @@ export default function CustomerIntelligencePage() {
   const { user } = useAuth();
   const canTrain = user?.role === "owner" || user?.role === "manager";
   const [version, setVersion] = useState(0);
-  const rfm = useApi(() => api.rfm(), [version]);
-  const alerts = useApi(() => api.customers({ min_churn_score: 0.7, sort: "-monetary", page_size: 8 }), [version]);
+  const { selected, current, datasets } = useDataset();
+  const dataset = selected ?? undefined;
+  const datasetName = current ? current.filename : datasets.length > 1 ? "all datasets combined" : datasets[0]?.filename ?? "your data";
+  const rfm = useApi(() => api.rfm(dataset), [version, dataset]);
+  const alerts = useApi(() => api.customers({ min_churn_score: 0.7, sort: "-monetary", page_size: 8, upload_id: dataset }), [version, dataset]);
 
   const [segment, setSegment] = useState("");
   const [search, setSearch] = useState("");
@@ -199,8 +215,11 @@ export default function CustomerIntelligencePage() {
     const t = setTimeout(() => setQuery(search.trim()), 300);
     return () => clearTimeout(t);
   }, [search]);
-  useEffect(() => setPage(1), [segment, query]);
-  const list = useApi(() => api.customers({ segment, search: query, page, page_size: 10, sort: "-monetary" }), [segment, query, page, version]);
+  useEffect(() => setPage(1), [segment, query, dataset]);
+  const list = useApi(
+    () => api.customers({ segment, search: query, page, page_size: 10, sort: "-monetary", upload_id: dataset }),
+    [segment, query, page, version, dataset],
+  );
 
   if (rfm.error?.code === "no_data") {
     return (
@@ -220,10 +239,11 @@ export default function CustomerIntelligencePage() {
         title="Customer Intelligence"
         description={
           r?.snapshot_date
-            ? `RFM analysis, segments and churn risk, measured as of ${fmtDate(r.snapshot_date)} (your latest order).`
+            ? `RFM analysis, segments and churn risk, measured as of ${fmtDate(r.snapshot_date)} (the latest order in this data).`
             : "RFM analysis, segmentation and churn risk."
         }
       />
+      <DatasetNote />
       {r?.is_simulated && (
         <div className="mb-4">
           <Notice kind="simulated">These segments come from a generated sample because you have not uploaded data yet.</Notice>
@@ -288,7 +308,7 @@ export default function CustomerIntelligencePage() {
       </section>
 
       <div className="mt-4">
-        <ModelPanel canTrain={canTrain} onTrained={() => setVersion((v) => v + 1)} />
+        <ModelPanel canTrain={canTrain} onTrained={() => setVersion((v) => v + 1)} dataset={dataset} datasetName={datasetName} />
       </div>
 
       <section className="mt-4 overflow-hidden rounded-xl border border-slate-200 bg-white">
